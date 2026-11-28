@@ -19,7 +19,14 @@ const ALLOWED_ORIGINS = [
   /^https?:\/\/tauri\.localhost$/,
 ];
 const SHORT_HOSTS = ['maps.app.goo.gl', 'goo.gl', 'g.co', 'maps.google.com', 'www.google.com', 'google.com'];
-const AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+// 앞에서부터 시도하고, 지원 종료 등으로 실패하면 다음 모델로 넘어감.
+// (환경 변수 MODEL을 설정하면 그 모델을 가장 먼저 시도)
+const AI_MODELS = [
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/meta/llama-3.1-8b-instruct-fp8',
+];
 
 function cors(origin) {
   const ok = ALLOWED_ORIGINS.some((re) => re.test(origin));
@@ -60,15 +67,23 @@ async function translate(env, q, area) {
 It may be a hotel, shop, restaurant, sight, station or area, and may contain a small typo.
 Give the name as it is officially written in English and in the local language (Japanese if in Japan).
 Answer ONLY with JSON like {"en":"...","ja":"..."}.`;
-  const out = await env.AI.run(AI_MODEL, {
+  const input = {
     messages: [
       { role: 'system', content: 'You convert place names for map search. Reply with compact JSON only.' },
       { role: 'user', content: prompt },
     ],
-    max_tokens: 120,
+    max_tokens: 160,
     temperature: 0.1,
-  });
-  const text = out?.response || '';
+  };
+  const models = [env.MODEL, ...AI_MODELS].filter(Boolean);
+  let out, lastErr;
+  for (const model of models) {
+    try { out = await env.AI.run(model, input); break; } catch (e) { lastErr = e; }
+  }
+  if (!out) return { error: String(lastErr?.message || lastErr || 'AI failed') };
+  let text = out.response ?? out.choices?.[0]?.message?.content ?? out.result?.response ?? '';
+  if (typeof text === 'object') text = JSON.stringify(text);
+  text = String(text).replace(/<think>[\s\S]*?<\/think>/g, '');
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) return { error: 'no answer' };
   try {
