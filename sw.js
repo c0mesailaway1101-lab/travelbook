@@ -1,11 +1,11 @@
 // 여행책 service worker: 오프라인에서도 앱과 한번 본 지도 타일을 열 수 있게 캐시합니다.
-const SHELL_CACHE = 'travelbook-shell-v2';
+const SHELL_CACHE = 'travelbook-shell-v3';
 const TILE_CACHE = 'travelbook-tiles-v1';
 const MAX_TILES = 3000;
 const SHELL = ['./', './index.html', './css/style.css', './js/app.js', './manifest.webmanifest', './icons/icon.svg'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(
@@ -56,7 +56,7 @@ self.addEventListener('fetch', (e) => {
   // 앱 파일: 네트워크 우선 (업데이트 반영), 오프라인이면 캐시
   if (url.origin === self.location.origin) {
     e.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' }) // 브라우저 HTTP 캐시(10분)를 건너뛰고 항상 최신 확인
         .then((res) => { if (res.ok) caches.open(SHELL_CACHE).then((c) => c.put(req, res.clone())); return res; })
         .catch(() => caches.match(req).then((r) => r || caches.match('./index.html'))),
     );
