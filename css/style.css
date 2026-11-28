@@ -191,7 +191,37 @@ a { color: inherit; }
 .tab:hover { color: var(--ink); }
 .tab.on { color: var(--ink); border-bottom-color: var(--c); }
 
-.panels { flex: 1; min-height: 0; position: relative; }
+.trip-main { flex: 1; min-height: 0; display: flex; }
+.panels { flex: 1; min-width: 0; min-height: 0; position: relative; }
+
+/* ---------- 메모장 (오른쪽 접이식) ---------- */
+.notepad {
+  flex: none; width: 44px; display: flex; flex-direction: column;
+  background: var(--paper-2); border-left: 1px solid var(--line);
+  transition: width .24s ease; overflow: hidden;
+}
+.notepad.open { width: clamp(280px, 26vw, 380px); }
+.np-tab {
+  border: 0; background: none; cursor: pointer; color: var(--ink-2);
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 16px 0; width: 44px; font: inherit;
+}
+.np-tab:hover { color: var(--ink); background: rgba(0, 0, 0, .04); }
+.np-tab b { writing-mode: vertical-rl; font: 500 13px var(--sans); letter-spacing: .12em; }
+.notepad.open .np-tab { display: none; }
+.np-body { display: none; flex: 1; min-height: 0; flex-direction: column; min-width: 280px; }
+.notepad.open .np-body { display: flex; }
+.np-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 16px; border-bottom: 1px solid var(--line); }
+.np-head h2 { font-size: 16px; }
+.np-status { margin-left: auto; font-size: 12px; color: var(--ink-3); }
+#np-text {
+  flex: 1; min-height: 0; resize: none; border: 0; outline: none;
+  padding: 14px 16px 24px; font: 15px/1.75 var(--sans); color: var(--ink);
+  background:
+    repeating-linear-gradient(transparent 0 calc(1.75em - 1px), var(--line) calc(1.75em - 1px) 1.75em) 0 14px / 100% 100% local,
+    var(--card);
+}
+#np-text::placeholder { color: var(--ink-3); }
 .panel { display: none; height: 100%; overflow: auto; padding: 22px clamp(16px, 3vw, 28px) 48px; }
 .panel.active { display: block; }
 .panel[data-panel=map].active { display: grid; grid-template-columns: 330px 1fr; padding: 0; overflow: hidden; }
@@ -360,6 +390,13 @@ dialog#modal::backdrop { background: rgba(40, 30, 20, .35); backdrop-filter: blu
   .tab { padding: 11px 10px 9px; font-size: 14px; }
   .panel { height: auto; overflow: visible; padding: 16px 14px 40px; }
   .panel[data-panel=map].active { display: flex; flex-direction: column; }
+  .trip-main { display: block; }
+  .notepad { position: fixed; z-index: 1200; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom)); width: auto; border: 0; background: none; overflow: visible; transition: none; }
+  .np-tab { width: auto; flex-direction: row; padding: 10px 16px; border-radius: 999px; background: var(--ink); color: #fff; box-shadow: var(--shadow); }
+  .np-tab:hover { background: var(--ink); color: #fff; }
+  .np-tab b { writing-mode: horizontal-tb; letter-spacing: 0; }
+  .notepad.open { left: 0; right: 0; bottom: 0; width: auto; height: 60dvh; background: var(--paper-2); border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; box-shadow: 0 -6px 24px rgba(60, 40, 20, .15); overflow: hidden; }
+  .np-body { min-width: 0; padding-bottom: env(safe-area-inset-bottom); }
   .map-wrap { order: -1; height: 56vh; }
   .map-side { border-right: 0; border-top: 1px solid var(--line); }
   .pin-item .mini { opacity: 1; }

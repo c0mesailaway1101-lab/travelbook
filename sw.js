@@ -1,5 +1,5 @@
 // 여행책 service worker: 오프라인에서도 앱과 한번 본 지도 타일을 열 수 있게 캐시합니다.
-const SHELL_CACHE = 'travelbook-shell-v1';
+const SHELL_CACHE = 'travelbook-shell-v2';
 const TILE_CACHE = 'travelbook-tiles-v1';
 const MAX_TILES = 3000;
 const SHELL = ['./', './index.html', './css/style.css', './js/app.js', './manifest.webmanifest', './icons/icon.svg'];

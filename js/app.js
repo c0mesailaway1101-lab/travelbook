@@ -127,6 +127,7 @@ function normalizeTrip(t) {
   t.flights ||= [];
   t.places ||= [];
   t.memos ||= [];
+  if (typeof t.notepad !== 'string') t.notepad = '';
   t.memoCategories ||= [...DEFAULT_MEMO_CATS];
   t.color = safeColor(t.color);
   t.places.forEach((p) => {
@@ -247,6 +248,7 @@ async function reverseGeocode(lat, lng) {
    책장 (Shelf)
    ========================================================== */
 function showShelf() {
+  flushNotepad();
   destroyMap();
   ui.view = 'shelf';
   ui.tripId = null;
@@ -358,6 +360,7 @@ function tripForm(t) {
    ========================================================== */
 function openTrip(id) {
   if (ui.view === 'trip' && ui.tripId === id) return;
+  flushNotepad();
   destroyMap();
   const t = db.trips.find((x) => x.id === id);
   ui.view = 'trip';
@@ -369,6 +372,7 @@ function openTrip(id) {
       <header class="trip-head" id="trip-head"></header>
       <section class="flights" id="flights" aria-label="항공편"></section>
       <nav class="tabs" id="tabs"></nav>
+      <div class="trip-main">
       <div class="panels">
         <section class="panel" data-panel="map">
           <aside class="map-side">
@@ -390,12 +394,62 @@ function openTrip(id) {
         <section class="panel" data-panel="food"><div id="food-list"></div></section>
         <section class="panel" data-panel="memo"><div id="memo-board"></div></section>
       </div>
+      <aside class="notepad ${notepadOpen() ? 'open' : ''}" id="notepad" aria-label="빠른 메모장">
+        <button class="np-tab" data-action="notepad-toggle" title="메모장 열기 (⌘/Ctrl + .)"><span>📓</span><b>메모장</b></button>
+        <div class="np-body">
+          <div class="np-head">
+            <h2>📓 메모장</h2>
+            <span class="np-status" id="np-status"></span>
+            <button class="icon-btn" data-action="notepad-toggle" title="메모장 접기 (⌘/Ctrl + .)" aria-label="메모장 접기">⇥</button>
+          </div>
+          <textarea id="np-text" spellcheck="false" placeholder="생각나는 걸 바로 적어 두세요.&#10;자동으로 저장돼요.&#10;&#10;예) 렌터카 예약 확인, 환전 3만엔, 츄라우미 오전 입장…"></textarea>
+        </div>
+      </aside>
+      </div>
     </div>`;
+  setupNotepad();
   $('#geo-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); mapSearch(); } });
   renderTripHead();
   renderFlights();
   refreshAll();
   showTab(ui.tab);
+}
+
+/* ---------- 메모장 (오른쪽 접이식) ---------- */
+const NP_KEY = 'travelbook.notepadOpen';
+function notepadOpen() {
+  const wide = !matchMedia('(max-width: 760px)').matches;
+  try { const v = localStorage.getItem(NP_KEY); return v == null ? wide : v === '1'; } catch { return wide; }
+}
+let npTimer;
+function setupNotepad() {
+  const ta = $('#np-text');
+  ta.value = trip().notepad || '';
+  ta.addEventListener('input', () => {
+    $('#np-status').textContent = '입력 중…';
+    clearTimeout(npTimer);
+    npTimer = setTimeout(flushNotepad, 400);
+  });
+  ta.addEventListener('blur', flushNotepad);
+}
+function flushNotepad() {
+  clearTimeout(npTimer);
+  const ta = $('#np-text'), t = trip();
+  if (!ta || !t || t.notepad === ta.value) return;
+  t.notepad = ta.value;
+  t.updatedAt = Date.now();
+  save();
+  const st = $('#np-status');
+  if (st) st.textContent = '저장됨 ✓';
+}
+function toggleNotepad(force) {
+  const el = $('#notepad');
+  if (!el) return;
+  const open = force ?? !el.classList.contains('open');
+  el.classList.toggle('open', open);
+  try { localStorage.setItem(NP_KEY, open ? '1' : '0'); } catch { /* ignore */ }
+  if (open) $('#np-text').focus(); else flushNotepad();
+  setTimeout(() => map?.invalidateSize(), 260);
 }
 
 function changed() {
@@ -1009,6 +1063,7 @@ function printHTML(t) {
     ${sec('🍜 맛집', rows('food'))}
     ${sec('✏️ 지도 메모', rows('note'))}
     ${sec('📝 메모', memoHTML)}
+    ${sec('📓 메모장', t.notepad?.trim() ? `<p class="p-memo">${esc(t.notepad.trim())}</p>` : '')}
     <footer class="p-foot">여행책 · ${fmtD(todayStr())} 출력</footer>`;
 }
 async function exportPDF() {
@@ -1124,6 +1179,7 @@ const actions = {
   },
   'memo-edit': (d) => memoForm(trip().memos.find((x) => x.id === d.id)),
   'manage-cats': catForm,
+  'notepad-toggle': () => toggleNotepad(),
 };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
@@ -1135,6 +1191,7 @@ document.addEventListener('click', (e) => {
   fn(el.dataset, el, e);
 });
 document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === '.' && ui.view === 'trip' && !$('#modal').open) { e.preventDefault(); toggleNotepad(); return; }
   if (e.key === 'Escape' && ui.pick && !$('#modal').open) { ui.pick = null; updateHint(); }
 });
 
@@ -1144,6 +1201,8 @@ function route() {
   else showShelf();
 }
 window.addEventListener('hashchange', () => { closeModal(); route(); });
+window.addEventListener('pagehide', flushNotepad);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushNotepad(); });
 // 다른 탭에서 데이터가 바뀌면 다시 불러오기
 window.addEventListener('storage', (e) => {
   if (e.key !== STORE_KEY) return;
