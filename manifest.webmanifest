@@ -1,0 +1,15 @@
+{
+  "name": "여행책 · Travel Book",
+  "short_name": "여행책",
+  "description": "여러 여행을 책처럼 모아두는 여행 계획 아카이브",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4ede1",
+  "theme_color": "#f4ede1",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

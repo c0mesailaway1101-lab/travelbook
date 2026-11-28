@@ -1,0 +1,1160 @@
+'use strict';
+/* ==========================================================
+   여행책 · Travel Book
+   - 데이터는 브라우저(localStorage)에 저장됩니다.
+   - 기기 간 이동은 JSON 백업/가져오기로 합니다.
+   ========================================================== */
+
+const STORE_KEY = 'travelbook.v1';
+
+const KINDS = {
+  sight: { label: '관광지', icon: '📍', color: '#e07a5f' },
+  stay:  { label: '숙소',   icon: '🏨', color: '#3d5a80' },
+  food:  { label: '맛집',   icon: '🍜', color: '#d08c00' },
+  note:  { label: '지도 메모', icon: '✏️', color: '#588157' },
+};
+const STATUS = {
+  sight: ['가고싶음', '꼭 가기', '다녀옴'],
+  stay:  ['후보', '예약완료', '보류'],
+  food:  ['가고싶음', '꼭 가기', '다녀옴'],
+  note:  [],
+};
+const COVER_COLORS = ['#3d5a80', '#c8553d', '#588157', '#8e6c8a', '#c99a2e', '#2a9d8f', '#6d4c41', '#264653'];
+const MEMO_COLORS = ['#fff3b0', '#ffd6d6', '#d8f3dc', '#d6e8ff', '#eadcff', '#ffe5c2'];
+const DEFAULT_MEMO_CATS = ['준비물', '할 일', '교통', '예산', '기타'];
+const FLIGHT_TYPES = ['출국', '귀국', '경유', '국내선', '기타'];
+
+const F_NAME = ['name', '이름', 'text', { required: true }];
+const PLACE_FIELDS = {
+  sight: [
+    F_NAME,
+    ['status', '상태', 'select', { options: STATUS.sight }],
+    ['hours', '운영시간 / 입장료', 'text', { placeholder: '09:00–17:00, ¥500' }],
+    ['link', '링크', 'url', { placeholder: 'https://' }],
+    ['memo', '메모', 'textarea', { wide: true }],
+  ],
+  stay: [
+    F_NAME,
+    ['status', '상태', 'select', { options: STATUS.stay }],
+    ['area', '지역', 'text', { placeholder: '신주쿠' }],
+    ['price', '가격 (1박)', 'text', { placeholder: '₩150,000' }],
+    ['checkin', '체크인', 'date'],
+    ['checkout', '체크아웃', 'date'],
+    ['rating', '평점', 'rating'],
+    ['link', '예약 / 정보 링크', 'url', { placeholder: 'https://' }],
+    ['memo', '메모 (장단점, 조식 등)', 'textarea', { wide: true }],
+  ],
+  food: [
+    F_NAME,
+    ['status', '상태', 'select', { options: STATUS.food }],
+    ['cuisine', '종류', 'text', { placeholder: '라멘, 카페, 이자카야…' }],
+    ['area', '지역', 'text', { placeholder: '시부야' }],
+    ['price', '가격대', 'text', { placeholder: '1인 ¥1,500' }],
+    ['rating', '평점', 'rating'],
+    ['link', '링크', 'url', { placeholder: 'https://' }],
+    ['memo', '메모 (추천 메뉴, 웨이팅 등)', 'textarea', { wide: true }],
+  ],
+  note: [
+    ['name', '제목', 'text', { required: true }],
+    ['memo', '내용', 'textarea', { wide: true }],
+  ],
+};
+const FLIGHT_FIELDS = [
+  ['type', '구분', 'select', { options: FLIGHT_TYPES }],
+  ['airline', '항공사', 'text', { placeholder: '대한항공' }],
+  ['flightNo', '편명', 'text', { placeholder: 'KE703' }],
+  ['bookingRef', '예약번호', 'text'],
+  ['from', '출발 공항', 'text', { placeholder: 'ICN' }],
+  ['to', '도착 공항', 'text', { placeholder: 'NRT' }],
+  ['depart', '출발 일시 (현지)', 'datetime-local'],
+  ['arrive', '도착 일시 (현지)', 'datetime-local'],
+  ['seat', '좌석', 'text'],
+  ['terminal', '터미널 / 게이트', 'text'],
+  ['memo', '메모 (수하물 등)', 'textarea', { wide: true }],
+];
+
+/* ---------- helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const safeColor = (c, fb = COVER_COLORS[0]) => (/^#[0-9a-f]{3,8}$/i.test(c || '') ? c : fb);
+const safeUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ''; } catch { return ''; } };
+const hasLL = (p) => Number.isFinite(p.lat) && Number.isFinite(p.lng);
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function addDays(s, n) { const d = new Date(s + 'T00:00'); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function daysBetween(a, b) { return Math.round((new Date(b + 'T00:00') - new Date(a + 'T00:00')) / 86400000); }
+function fmtD(s, withYear = true) {
+  if (!s) return '';
+  const d = new Date(s + 'T00:00');
+  if (isNaN(d)) return '';
+  return `${withYear ? d.getFullYear() + '.' : ''}${d.getMonth() + 1}.${d.getDate()}(${WD[d.getDay()]})`;
+}
+function fmtRange(a, b) {
+  if (!a) return '날짜 미정';
+  if (!b) return fmtD(a);
+  const n = daysBetween(a, b);
+  const sameYear = a.slice(0, 4) === b.slice(0, 4);
+  return `${fmtD(a)} – ${fmtD(b, !sameYear)}${n >= 0 ? ` · ${n}박 ${n + 1}일` : ''}`;
+}
+function fmtDT(s) {
+  if (!s) return { date: '', time: '' };
+  const d = new Date(s);
+  if (isNaN(d)) return { date: '', time: '' };
+  return { date: `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`, time: `${pad(d.getHours())}:${pad(d.getMinutes())}` };
+}
+function dday(s, e) {
+  if (!s) return '';
+  const t = todayStr();
+  const n = daysBetween(t, s);
+  if (n > 0) return `D-${n}`;
+  if (n === 0) return 'D-DAY';
+  if (e && daysBetween(t, e) >= 0) return `여행 중 · ${1 - n}일차`;
+  return '';
+}
+function placeCounts(t) {
+  const c = { sight: 0, stay: 0, food: 0, note: 0 };
+  t.places.forEach((p) => { c[p.kind] = (c[p.kind] || 0) + 1; });
+  return c;
+}
+function stars(n) { n = +n || 0; return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : ''; }
+
+/* ---------- storage ---------- */
+function normalizeTrip(t) {
+  t.flights ||= [];
+  t.places ||= [];
+  t.memos ||= [];
+  t.memoCategories ||= [...DEFAULT_MEMO_CATS];
+  t.color = safeColor(t.color);
+  t.places.forEach((p) => {
+    if (!KINDS[p.kind]) p.kind = 'sight';
+    p.lat = p.lat == null || p.lat === '' ? null : +p.lat;
+    p.lng = p.lng == null || p.lng === '' ? null : +p.lng;
+  });
+  return t;
+}
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (d && Array.isArray(d.trips)) { d.trips.forEach(normalizeTrip); return d; }
+  } catch { /* ignore */ }
+  return { version: 1, trips: [] };
+}
+let db = load();
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
+  catch { toast('저장에 실패했어요. 저장 공간을 확인해 주세요.'); }
+}
+navigator.storage?.persist?.().catch(() => {});
+
+/* ---------- ui state ---------- */
+const ui = {
+  view: 'shelf',
+  tripId: null,
+  tab: 'map',
+  mapKinds: new Set(Object.keys(KINDS)),
+  statusFilter: { stay: '전체', food: '전체' },
+  memoCat: '전체',
+  memoColor: MEMO_COLORS[0],
+  pick: null,
+  clickLL: null,
+  geoResults: [],
+  locResults: [],
+};
+let map = null, markerLayer = null, printMap = null;
+const markers = new Map();
+const app = $('#app');
+
+const trip = () => db.trips.find((t) => t.id === ui.tripId);
+const findPlace = (id) => trip()?.places.find((p) => p.id === id);
+
+/* ---------- toast ---------- */
+let toastTimer;
+function toast(msg, undo) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button" id="toast-undo">되돌리기</button>' : ''}`;
+  el.classList.add('show');
+  if (undo) $('#toast-undo').onclick = () => { undo(); el.classList.remove('show'); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), undo ? 5000 : 2200);
+}
+
+/* ---------- modal ---------- */
+function openModal({ title, body, submitLabel = '저장', onSubmit, footLeft = '', onOpen, wide }) {
+  const dlg = $('#modal');
+  const form = $('#modal-form');
+  dlg.classList.toggle('wide', !!wide);
+  form.innerHTML = `
+    <header class="modal-head"><h3>${title}</h3><button type="button" class="icon-btn" data-close aria-label="닫기">✕</button></header>
+    <div class="modal-body">${body}</div>
+    <footer class="modal-foot">${footLeft}<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>취소</button>
+      <button type="submit" class="btn primary">${submitLabel}</button>
+    </footer>`;
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    if (onSubmit(new FormData(form), form) !== false) dlg.close();
+  };
+  form.onclick = (e) => { if (e.target.closest('[data-close]')) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
+  onOpen?.(form);
+  const first = form.querySelector('.modal-body input:not([type=hidden]):not([type=radio]), .modal-body textarea, .modal-body select');
+  first?.focus();
+}
+const closeModal = () => $('#modal').open && $('#modal').close();
+
+function fieldHTML([key, label, type, opt = {}], val) {
+  const v = val ?? opt.default ?? '';
+  let input;
+  if (type === 'textarea') {
+    input = `<textarea name="${key}" rows="4" placeholder="${esc(opt.placeholder || '')}">${esc(v)}</textarea>`;
+  } else if (type === 'select') {
+    input = `<select name="${key}">${opt.options.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  } else if (type === 'rating') {
+    input = `<select name="${key}">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${+v === n ? 'selected' : ''}>${n ? stars(n) : '— 없음'}</option>`).join('')}</select>`;
+  } else {
+    input = `<input type="${type}" name="${key}" value="${esc(v)}" ${opt.required ? 'required' : ''} placeholder="${esc(opt.placeholder || '')}" ${opt.maxlength ? `maxlength="${opt.maxlength}"` : ''}>`;
+  }
+  return `<label class="field ${opt.wide || type === 'textarea' ? 'wide' : ''}"><span>${label}</span>${input}</label>`;
+}
+function formToObj(fd) { const o = {}; for (const [k, v] of fd.entries()) o[k] = typeof v === 'string' ? v.trim() : v; return o; }
+
+/* ---------- geocoding (OpenStreetMap Nominatim) ---------- */
+async function geocode(q, viewbox) {
+  const params = new URLSearchParams({ format: 'jsonv2', limit: '6', 'accept-language': 'ko', q });
+  if (viewbox) params.set('viewbox', viewbox);
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
+  if (!r.ok) throw new Error('geocode failed');
+  return (await r.json()).map((x) => ({
+    name: x.name || x.display_name.split(',')[0],
+    address: x.display_name,
+    lat: +(+x.lat).toFixed(6),
+    lng: +(+x.lon).toFixed(6),
+  }));
+}
+async function reverseGeocode(lat, lng) {
+  const params = new URLSearchParams({ format: 'jsonv2', lat, lon: lng, zoom: '18', 'accept-language': 'ko' });
+  const r = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`);
+  if (!r.ok) throw new Error('reverse failed');
+  const x = await r.json();
+  return { name: x.name || '', address: x.display_name || '' };
+}
+
+/* ==========================================================
+   책장 (Shelf)
+   ========================================================== */
+function showShelf() {
+  destroyMap();
+  ui.view = 'shelf';
+  ui.tripId = null;
+  const planning = db.trips.filter((t) => t.status !== 'done').sort((a, b) => (a.startDate || '9999').localeCompare(b.startDate || '9999'));
+  const done = db.trips.filter((t) => t.status === 'done').sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
+  app.innerHTML = `
+    <header class="shelf-head">
+      <div class="brand">
+        <img src="icons/icon.svg" alt="" class="logo">
+        <div><h1>여행책</h1><p>나의 여행 아카이브</p></div>
+      </div>
+      <div class="head-actions">
+        <button class="btn ghost" data-action="export-json" title="모든 여행을 JSON 파일로 저장">⬇︎ 백업</button>
+        <button class="btn ghost" data-action="import-json" title="백업 파일 불러오기">⬆︎ 가져오기</button>
+        <button class="btn primary" data-action="new-trip">＋ 새 여행</button>
+      </div>
+    </header>
+    <main class="shelf">
+      ${db.trips.length ? '' : `
+        <div class="welcome">
+          <h2>첫 번째 여행책을 만들어 보세요</h2>
+          <p>여행마다 한 권씩, 지도·숙소·맛집·항공편·메모를 모아둘 수 있어요.</p>
+          <div class="row"><button class="btn primary" data-action="new-trip">＋ 새 여행 만들기</button>
+          <button class="btn ghost" data-action="sample-trip">샘플 여행 둘러보기</button></div>
+        </div>`}
+      ${shelfSection('계획 중인 여행', planning, true)}
+      ${done.length ? shelfSection('다녀온 여행', done, false) : ''}
+    </main>`;
+}
+function shelfSection(title, list, withNew) {
+  return `
+    <section class="shelf-section">
+      <h2>${title} <span class="count">${list.length}</span></h2>
+      <div class="books">
+        ${list.map(bookHTML).join('')}
+        ${withNew ? `<button class="book book-new" data-action="new-trip"><span class="plus">＋</span><em>새 여행 책</em></button>` : ''}
+      </div>
+      <div class="plank"></div>
+    </section>`;
+}
+function bookHTML(t) {
+  const dd = t.status === 'done' ? '' : dday(t.startDate, t.endDate);
+  const c = placeCounts(t);
+  return `
+    <a class="book" href="#/trip/${t.id}" style="--c:${safeColor(t.color)}">
+      <div class="cover">
+        ${dd ? `<span class="badge">${dd}</span>` : ''}
+        <div class="emoji">${esc(t.emoji || '✈️')}</div>
+        <h3>${esc(t.title)}</h3>
+        <p class="dest">${esc(t.destination || '')}</p>
+        <p class="dates">${fmtRange(t.startDate, t.endDate)}</p>
+        <p class="stats"><span>📍${c.sight}</span><span>🏨${c.stay}</span><span>🍜${c.food}</span><span>📝${t.memos.length}</span></p>
+      </div>
+    </a>`;
+}
+
+function tripForm(t) {
+  const v = t || { color: COVER_COLORS[db.trips.length % COVER_COLORS.length], emoji: '✈️', status: 'planning' };
+  openModal({
+    title: t ? '여행 정보 수정' : '새 여행 책 만들기',
+    submitLabel: t ? '저장' : '만들기',
+    body: `
+      <div class="grid">
+        ${fieldHTML(['title', '여행 이름', 'text', { required: true, placeholder: '도쿄 겨울 여행', wide: true }], v.title)}
+        ${fieldHTML(['destination', '여행지', 'text', { placeholder: '일본 도쿄' }], v.destination)}
+        ${fieldHTML(['emoji', '표지 이모지', 'text', { maxlength: 4 }], v.emoji)}
+        ${fieldHTML(['startDate', '출발일', 'date'], v.startDate)}
+        ${fieldHTML(['endDate', '돌아오는 날', 'date'], v.endDate)}
+        <div class="field wide"><span>표지 색</span><div class="swatches">
+          ${COVER_COLORS.map((c) => `<label class="swatch" style="--s:${c}"><input type="radio" name="color" value="${c}" ${c === v.color ? 'checked' : ''}><i></i></label>`).join('')}
+        </div></div>
+        <label class="field"><span>상태</span><select name="status">
+          <option value="planning" ${v.status !== 'done' ? 'selected' : ''}>계획 중</option>
+          <option value="done" ${v.status === 'done' ? 'selected' : ''}>다녀옴 (아카이브)</option>
+        </select></label>
+      </div>`,
+    footLeft: t ? '<button type="button" class="btn danger ghost" id="del-trip">여행 삭제</button>' : '',
+    onOpen: (form) => {
+      $('#del-trip', form)?.addEventListener('click', () => {
+        if (!confirm(`'${t.title}' 여행을 삭제할까요?\n안의 모든 장소·메모·항공편이 함께 지워지며 되돌릴 수 없어요.`)) return;
+        db.trips = db.trips.filter((x) => x.id !== t.id);
+        save();
+        closeModal();
+        location.hash = '#/';
+        toast('여행을 삭제했어요');
+      });
+    },
+    onSubmit: (fd) => {
+      const o = formToObj(fd);
+      if (!o.title) return false;
+      o.color = safeColor(o.color);
+      if (t) {
+        Object.assign(t, o);
+        changed();
+        $('.trip')?.style.setProperty('--c', t.color);
+        toast('저장했어요');
+      } else {
+        const nt = normalizeTrip({ id: uid(), createdAt: Date.now(), updatedAt: Date.now(), ...o });
+        db.trips.push(nt);
+        save();
+        location.hash = `#/trip/${nt.id}`;
+      }
+    },
+  });
+}
+
+/* ==========================================================
+   여행 상세 (Trip)
+   ========================================================== */
+function openTrip(id) {
+  if (ui.view === 'trip' && ui.tripId === id) return;
+  destroyMap();
+  const t = db.trips.find((x) => x.id === id);
+  ui.view = 'trip';
+  ui.tripId = id;
+  ui.memoCat = '전체';
+  ui.pick = null;
+  app.innerHTML = `
+    <div class="trip" style="--c:${t.color}">
+      <header class="trip-head" id="trip-head"></header>
+      <section class="flights" id="flights" aria-label="항공편"></section>
+      <nav class="tabs" id="tabs"></nav>
+      <div class="panels">
+        <section class="panel" data-panel="map">
+          <aside class="map-side">
+            <div class="search">
+              <input id="geo-q" type="search" placeholder="장소 검색 (예: 센소지)" autocomplete="off">
+              <button class="btn primary small" data-action="geo-search">검색</button>
+            </div>
+            <div id="geo-results"></div>
+            <div class="kind-filter" id="kind-filter"></div>
+            <div class="pin-list" id="pin-list"></div>
+          </aside>
+          <div class="map-wrap">
+            <div id="map"></div>
+            <button class="map-fit btn small" data-action="fit-all" title="모든 핀 보기">⤢ 전체 보기</button>
+            <div class="map-hint" id="map-hint"></div>
+          </div>
+        </section>
+        <section class="panel" data-panel="stay"><div id="stay-list"></div></section>
+        <section class="panel" data-panel="food"><div id="food-list"></div></section>
+        <section class="panel" data-panel="memo"><div id="memo-board"></div></section>
+      </div>
+    </div>`;
+  $('#geo-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); mapSearch(); } });
+  renderTripHead();
+  renderFlights();
+  refreshAll();
+  showTab(ui.tab);
+}
+
+function changed() {
+  const t = trip();
+  if (!t) return;
+  t.updatedAt = Date.now();
+  save();
+  renderTripHead();
+  renderFlights();
+  refreshAll();
+}
+function refreshAll() {
+  renderTabs();
+  renderKindFilter();
+  renderPinList();
+  refreshMarkers();
+  renderPlaceCards('stay');
+  renderPlaceCards('food');
+  renderMemos();
+  updateHint();
+}
+
+function renderTripHead() {
+  const t = trip();
+  const dd = t.status === 'done' ? '다녀온 여행' : dday(t.startDate, t.endDate);
+  $('#trip-head').innerHTML = `
+    <a class="back" href="#/" title="책장으로">← 책장</a>
+    <div class="title">
+      <span class="emoji">${esc(t.emoji || '✈️')}</span>
+      <div>
+        <h1>${esc(t.title)} ${dd ? `<span class="badge">${dd}</span>` : ''}</h1>
+        <p>${esc(t.destination || '')}${t.destination ? ' · ' : ''}${fmtRange(t.startDate, t.endDate)}</p>
+      </div>
+    </div>
+    <div class="head-actions">
+      <button class="btn ghost" data-action="edit-trip">✎ 여행 정보</button>
+      <button class="btn primary" data-action="export-pdf">⎙ PDF로 저장</button>
+    </div>`;
+}
+
+function sortedFlights(t) { return [...t.flights].sort((a, b) => (a.depart || '9').localeCompare(b.depart || '9')); }
+function renderFlights() {
+  const t = trip();
+  const fl = sortedFlights(t);
+  $('#flights').innerHTML = `
+    <div class="flight-strip">
+      ${fl.map(flightCard).join('')}
+      <button class="flight-add" data-action="add-flight">＋ 항공편${fl.length ? '' : ' 추가'}</button>
+    </div>`;
+}
+function flightCard(f) {
+  const d = fmtDT(f.depart), a = fmtDT(f.arrive);
+  const sub = [d.date, f.bookingRef && `예약 ${esc(f.bookingRef)}`, f.seat && `좌석 ${esc(f.seat)}`].filter(Boolean).join(' · ');
+  return `
+    <button class="ticket" data-action="edit-flight" data-id="${f.id}" title="클릭해서 수정">
+      <span class="t-type">${esc(f.type || '항공편')}${f.airline || f.flightNo ? ` · ${esc([f.airline, f.flightNo].filter(Boolean).join(' '))}` : ''}</span>
+      <span class="t-route">
+        <b>${esc(f.from || '—')}</b><small>${d.time}</small>
+        <i class="plane">✈</i>
+        <b>${esc(f.to || '—')}</b><small>${a.time}${a.date && a.date !== d.date ? ` <em>${a.date}</em>` : ''}</small>
+      </span>
+      ${sub ? `<span class="t-sub">${sub}</span>` : ''}
+    </button>`;
+}
+function flightForm(f) {
+  const t = trip();
+  openModal({
+    title: f ? '항공편 수정' : '항공편 추가',
+    body: `<div class="grid">${FLIGHT_FIELDS.map((x) => fieldHTML(x, f?.[x[0]] ?? (x[0] === 'type' ? (t.flights.length ? '귀국' : '출국') : ''))).join('')}</div>`,
+    footLeft: f ? '<button type="button" class="btn danger ghost" id="del-flight">삭제</button>' : '',
+    onOpen: (form) => {
+      $('#del-flight', form)?.addEventListener('click', () => {
+        const idx = t.flights.indexOf(f);
+        t.flights.splice(idx, 1);
+        closeModal();
+        changed();
+        toast('항공편을 삭제했어요', () => { t.flights.splice(idx, 0, f); changed(); });
+      });
+    },
+    onSubmit: (fd) => {
+      const o = formToObj(fd);
+      if (f) Object.assign(f, o); else t.flights.push({ id: uid(), ...o });
+      changed();
+    },
+  });
+}
+
+function renderTabs() {
+  const t = trip();
+  const c = placeCounts(t);
+  const tabs = [
+    ['map', '🗺', '지도 · 관광지', c.sight + c.note],
+    ['stay', '🏨', '숙소', c.stay],
+    ['food', '🍜', '맛집', c.food],
+    ['memo', '📝', '메모', t.memos.length],
+  ];
+  $('#tabs').innerHTML = tabs.map(([k, ic, label, n]) =>
+    `<button class="tab ${ui.tab === k ? 'on' : ''}" data-action="tab" data-tab="${k}"><span>${ic}</span> ${label} <i>${n}</i></button>`).join('');
+}
+function showTab(tab) {
+  ui.tab = tab;
+  $$('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab));
+  $$('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab === 'map') {
+    ensureMap();
+    setTimeout(() => map?.invalidateSize(), 0);
+  }
+}
+
+/* ---------- 지도 ---------- */
+function pinIcon(kind) {
+  const k = KINDS[kind] || KINDS.sight;
+  return L.divIcon({
+    className: 'pin-wrap',
+    html: `<div class="pin" style="--pc:${k.color}"><span>${k.icon}</span></div>`,
+    iconSize: [34, 42], iconAnchor: [17, 40], popupAnchor: [0, -36],
+  });
+}
+function tileLayer() {
+  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19, crossOrigin: true,
+  });
+}
+function ensureMap() {
+  if (map) return;
+  if (!window.L) { $('#map').innerHTML = '<p class="map-error">지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.</p>'; return; }
+  map = L.map('map', { zoomControl: true, worldCopyJump: true });
+  tileLayer().addTo(map);
+  markerLayer = L.layerGroup().addTo(map);
+  map.on('click', onMapClick);
+  map.on('moveend', () => {
+    const t = trip();
+    if (!t || !map) return;
+    const c = map.getCenter();
+    t.mapView = { lat: +c.lat.toFixed(5), lng: +c.lng.toFixed(5), zoom: map.getZoom() };
+    save();
+  });
+  refreshMarkers();
+  fitTrip(true);
+}
+function destroyMap() {
+  if (map) { map.remove(); map = null; markerLayer = null; markers.clear(); }
+}
+async function fitTrip(useSaved) {
+  const t = trip();
+  if (!map || !t) return;
+  const pts = t.places.filter(hasLL).map((p) => [p.lat, p.lng]);
+  if (useSaved && t.mapView) { map.setView([t.mapView.lat, t.mapView.lng], t.mapView.zoom); return; }
+  if (pts.length) { map.fitBounds(pts, { padding: [50, 50], maxZoom: 15 }); return; }
+  map.setView([30, 125], 3);
+  if (t.destination) {
+    try {
+      const r = await geocode(t.destination);
+      if (r[0] && map && ui.tripId === t.id) map.setView([r[0].lat, r[0].lng], 12);
+    } catch { /* offline */ }
+  }
+}
+function popupHTML(p) {
+  const k = KINDS[p.kind];
+  const meta = [p.status, p.cuisine, p.area, p.price].filter(Boolean).map(esc).join(' · ');
+  const url = safeUrl(p.link);
+  return `
+    <div class="pop">
+      <small class="pop-kind" style="color:${k.color}">${k.icon} ${k.label}</small>
+      <b>${esc(p.name)}</b>
+      ${meta ? `<span class="pop-meta">${meta}</span>` : ''}
+      ${p.rating ? `<span class="stars">${stars(p.rating)}</span>` : ''}
+      ${p.memo ? `<p>${esc(p.memo)}</p>` : ''}
+      <div class="pop-actions">
+        ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">링크 ↗</a>` : ''}
+        <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">구글맵 ↗</a>
+        <span class="spacer"></span>
+        <button type="button" data-action="edit-place" data-id="${p.id}">편집</button>
+        <button type="button" data-action="pick-place" data-id="${p.id}">이동</button>
+      </div>
+    </div>`;
+}
+function refreshMarkers() {
+  if (!map) return;
+  markerLayer.clearLayers();
+  markers.clear();
+  trip().places.filter((p) => hasLL(p) && ui.mapKinds.has(p.kind)).forEach((p) => {
+    const m = L.marker([p.lat, p.lng], { icon: pinIcon(p.kind), title: p.name, riseOnHover: true })
+      .bindPopup(() => popupHTML(p), { minWidth: 200, maxWidth: 280 });
+    m.addTo(markerLayer);
+    markers.set(p.id, m);
+  });
+}
+function onMapClick(e) {
+  const ll = [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)];
+  if (ui.pick) {
+    const p = findPlace(ui.pick);
+    ui.pick = null;
+    if (p) { p.lat = ll[0]; p.lng = ll[1]; changed(); toast(`'${p.name}' 위치를 지정했어요`); }
+    updateHint();
+    return;
+  }
+  showAddPopup(ll);
+}
+function showAddPopup(ll, info) {
+  ui.clickLL = { lat: ll[0], lng: ll[1], name: info?.name || '', address: info?.address || '' };
+  if (info) map.setView(ll, Math.max(map.getZoom(), 16));
+  L.popup({ className: 'add-popup', minWidth: 220 })
+    .setLatLng(ll)
+    .setContent(`
+      <div class="add-pop">
+        ${info ? `<b>${esc(info.name)}</b><small>${esc(info.address)}</small>` : '<b>이 위치에 추가하기</b>'}
+        <div class="add-kinds">${Object.entries(KINDS).map(([k, v]) => `<button type="button" data-action="add-place-at" data-kind="${k}">${v.icon} ${v.label}</button>`).join('')}</div>
+      </div>`)
+    .openOn(map);
+}
+function updateHint() {
+  const el = $('#map-hint');
+  if (!el) return;
+  const p = ui.pick && findPlace(ui.pick);
+  $('#map')?.classList.toggle('picking', !!p);
+  el.classList.toggle('active', !!p);
+  el.innerHTML = p
+    ? `📌 지도를 클릭해 <b>${esc(p.name)}</b>의 위치를 정하세요 <button class="btn small ghost" data-action="cancel-pick">취소</button>`
+    : '지도를 클릭하면 그 위치에 장소를 추가할 수 있어요';
+}
+function startPick(id) {
+  ui.pick = id;
+  closeModal();
+  showTab('map');
+  map?.closePopup();
+  updateHint();
+}
+function focusPlace(id) {
+  const p = findPlace(id);
+  if (!p) return;
+  if (!hasLL(p)) { startPick(id); return; }
+  if (!ui.mapKinds.has(p.kind)) { ui.mapKinds.add(p.kind); renderKindFilter(); renderPinList(); refreshMarkers(); }
+  showTab('map');
+  setTimeout(() => {
+    if (!map) return;
+    map.setView([p.lat, p.lng], Math.max(map.getZoom(), 15));
+    markers.get(id)?.openPopup();
+  }, 30);
+}
+async function mapSearch() {
+  const q = $('#geo-q').value.trim();
+  const box = $('#geo-results');
+  if (!q) return;
+  box.innerHTML = '<p class="muted small">검색 중…</p>';
+  try {
+    let vb;
+    if (map) { const b = map.getBounds(); vb = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map((n) => n.toFixed(4)).join(','); }
+    ui.geoResults = await geocode(q, vb);
+    box.innerHTML = ui.geoResults.length
+      ? `<ul class="results">${ui.geoResults.map((r, i) => `<li><button data-action="geo-pick" data-i="${i}"><b>${esc(r.name)}</b><small>${esc(r.address)}</small></button></li>`).join('')}</ul><button class="link-btn" data-action="geo-clear">결과 닫기</button>`
+      : '<p class="muted small">검색 결과가 없어요. 다른 이름이나 영어로 시도해 보세요.</p>';
+  } catch {
+    box.innerHTML = '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
+  }
+}
+function renderKindFilter() {
+  const c = placeCounts(trip());
+  $('#kind-filter').innerHTML = Object.entries(KINDS).map(([k, v]) =>
+    `<button class="chip ${ui.mapKinds.has(k) ? 'on' : ''}" style="--pc:${v.color}" data-action="toggle-kind" data-kind="${k}">${v.icon} ${v.label} <i>${c[k]}</i></button>`).join('');
+}
+function renderPinList() {
+  const t = trip();
+  const groups = Object.keys(KINDS).filter((k) => ui.mapKinds.has(k)).map((k) => {
+    const v = KINDS[k];
+    const items = t.places.filter((p) => p.kind === k);
+    return `
+      <div class="pin-group">
+        <h4><span>${v.icon} ${v.label}</span><button class="mini" data-action="add-place" data-kind="${k}" title="${v.label} 추가">＋</button></h4>
+        ${items.map((p) => `
+          <div class="pin-item ${hasLL(p) ? '' : 'no-ll'}" data-action="focus-place" data-id="${p.id}" style="--pc:${v.color}">
+            <span class="dot"></span>
+            <div class="pin-text"><b>${esc(p.name)}</b><small>${esc([p.status, p.area || p.cuisine, hasLL(p) ? '' : '위치 미지정'].filter(Boolean).join(' · '))}</small></div>
+            <button class="mini" data-action="edit-place" data-id="${p.id}" title="편집">✎</button>
+          </div>`).join('') || '<p class="muted small pad">지도를 클릭하거나 ＋ 로 추가</p>'}
+      </div>`;
+  });
+  $('#pin-list').innerHTML = groups.join('') || '<p class="muted small pad">위에서 표시할 분류를 선택하세요</p>';
+}
+
+/* ---------- 장소 폼 (관광지·숙소·맛집·지도메모 공통) ---------- */
+function placeForm({ kind, place, draft }) {
+  const t = trip();
+  kind = kind || place?.kind || 'sight';
+  const v = { ...(place || {}), ...(draft || {}) };
+  const llText = () => (v.lat != null && v.lat !== '' ? `📍 ${(+v.lat).toFixed(5)}, ${(+v.lng).toFixed(5)}` : '위치 미지정 — 검색해서 고르거나, 저장 후 지도에서 지정할 수 있어요');
+  openModal({
+    title: `${KINDS[kind].icon} ${place ? `${KINDS[kind].label} 수정` : `${KINDS[kind].label} 추가`}`,
+    wide: true,
+    body: `
+      <div class="kind-seg">${Object.entries(KINDS).map(([k, x]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind ? 'checked' : ''}><span>${x.icon} ${x.label}</span></label>`).join('')}</div>
+      <div class="grid">
+        ${PLACE_FIELDS[kind].map((f) => fieldHTML(f, v[f[0]])).join('')}
+        ${fieldHTML(['address', '주소', 'text', { wide: true }], v.address)}
+        <div class="field wide loc">
+          <span>위치</span>
+          <div class="loc-row"><input id="loc-q" type="search" placeholder="장소명이나 주소로 위치 검색" value="${esc(place ? '' : v.name || '')}"><button type="button" class="btn small" data-action="loc-search">검색</button></div>
+          <div id="loc-results"></div>
+          <div class="loc-current"><span id="loc-text">${llText()}</span> <button type="button" class="link-btn" data-action="loc-clear" ${v.lat != null && v.lat !== '' ? '' : 'hidden'}>위치 지우기</button></div>
+          <input type="hidden" name="lat" value="${esc(v.lat ?? '')}"><input type="hidden" name="lng" value="${esc(v.lng ?? '')}">
+        </div>
+      </div>`,
+    footLeft: place ? `<button type="button" class="btn danger ghost" id="del-place">삭제</button>${hasLL(place) ? '' : '<button type="button" class="btn ghost" id="pick-place">📌 지도에서 위치 지정</button>'}` : '',
+    onOpen: (form) => {
+      form.querySelectorAll('input[name=kind]').forEach((r) => r.addEventListener('change', () => {
+        placeForm({ kind: r.value, place, draft: formToObj(new FormData(form)) });
+      }));
+      $('#loc-q', form).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); locSearch(); } });
+      $('#del-place', form)?.addEventListener('click', () => { closeModal(); deletePlace(place.id); });
+      $('#pick-place', form)?.addEventListener('click', () => startPick(place.id));
+      // 지도 클릭으로 연 경우: 주소/이름 자동 채우기
+      if (!place && v.lat != null && !v.address && !draft?.address) {
+        reverseGeocode(v.lat, v.lng).then((r) => {
+          if (!form.isConnected) return;
+          const a = form.elements.address, n = form.elements.name;
+          if (a && !a.value) a.value = r.address;
+          if (n && !n.value && r.name) n.value = r.name;
+        }).catch(() => {});
+      }
+    },
+    onSubmit: (fd) => {
+      const o = formToObj(fd);
+      if (!o.name) return false;
+      o.lat = o.lat === '' ? null : +o.lat;
+      o.lng = o.lng === '' ? null : +o.lng;
+      if ('rating' in o) o.rating = +o.rating || 0;
+      // 종류가 바뀌면 그 종류에 없는 필드는 정리
+      const keep = new Set(['kind', 'name', 'address', 'lat', 'lng', ...PLACE_FIELDS[o.kind].map((f) => f[0])]);
+      let target = place;
+      if (target) {
+        Object.keys(target).forEach((key) => { if (!keep.has(key) && !['id', 'createdAt'].includes(key)) delete target[key]; });
+        Object.assign(target, o);
+      } else {
+        target = { id: uid(), createdAt: Date.now(), ...o };
+        t.places.push(target);
+      }
+      map?.closePopup();
+      changed();
+      toast(place ? '저장했어요' : `${KINDS[o.kind].label}에 추가했어요`);
+    },
+  });
+}
+async function locSearch() {
+  const form = $('#modal-form');
+  const q = $('#loc-q', form).value.trim() || form.elements.name?.value.trim();
+  const box = $('#loc-results', form);
+  if (!q) return;
+  box.innerHTML = '<p class="muted small">검색 중…</p>';
+  try {
+    let vb;
+    const t = trip();
+    if (map) { const b = map.getBounds(); vb = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map((n) => n.toFixed(4)).join(','); }
+    else if (t.mapView) { const { lat, lng } = t.mapView; vb = [lng - 1, lat + 1, lng + 1, lat - 1].join(','); }
+    ui.locResults = await geocode(q, vb);
+    box.innerHTML = ui.locResults.length
+      ? `<ul class="results">${ui.locResults.map((r, i) => `<li><button type="button" data-action="loc-pick" data-i="${i}"><b>${esc(r.name)}</b><small>${esc(r.address)}</small></button></li>`).join('')}</ul>`
+      : '<p class="muted small">결과가 없어요. 다른 이름이나 영어로 시도해 보세요.</p>';
+  } catch {
+    box.innerHTML = '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
+  }
+}
+function setFormLL(r) {
+  const form = $('#modal-form');
+  form.elements.lat.value = r ? r.lat : '';
+  form.elements.lng.value = r ? r.lng : '';
+  $('#loc-text', form).textContent = r ? `📍 ${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}` : '위치 미지정';
+  $('[data-action=loc-clear]', form).hidden = !r;
+  if (r) {
+    if (!form.elements.address.value) form.elements.address.value = r.address;
+    if (!form.elements.name.value) form.elements.name.value = r.name;
+  }
+  $('#loc-results', form).innerHTML = '';
+}
+function deletePlace(id) {
+  const t = trip();
+  const idx = t.places.findIndex((p) => p.id === id);
+  if (idx < 0) return;
+  const [p] = t.places.splice(idx, 1);
+  map?.closePopup();
+  changed();
+  toast(`'${p.name}'을(를) 삭제했어요`, () => { t.places.splice(idx, 0, p); changed(); });
+}
+
+/* ---------- 숙소 / 맛집 리스트 ---------- */
+function renderPlaceCards(kind) {
+  const el = $(`#${kind}-list`);
+  if (!el) return;
+  const t = trip();
+  const k = KINDS[kind];
+  const f = ui.statusFilter[kind] || '전체';
+  const all = t.places.filter((p) => p.kind === kind);
+  const order = (p) => { const i = STATUS[kind].indexOf(p.status); return i < 0 ? 9 : i; };
+  const prio = kind === 'stay' ? [1, 0, 2] : [1, 0, 2]; // 예약완료/꼭 가기 → 먼저
+  const list = all.filter((p) => f === '전체' || p.status === f)
+    .sort((a, b) => (prio[order(a)] ?? 9) - (prio[order(b)] ?? 9) || (b.rating || 0) - (a.rating || 0));
+  const chips = ['전체', ...STATUS[kind]].map((s) => {
+    const n = s === '전체' ? all.length : all.filter((p) => p.status === s).length;
+    return `<button class="chip ${f === s ? 'on' : ''}" data-action="status-filter" data-kind="${kind}" data-status="${esc(s)}">${esc(s)} <i>${n}</i></button>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="panel-head">
+      <h2>${k.icon} ${kind === 'stay' ? '숙소 추천 리스트' : '맛집 리스트'}</h2>
+      <button class="btn primary" data-action="add-place" data-kind="${kind}">＋ ${k.label} 추가</button>
+    </div>
+    <div class="chips">${chips}</div>
+    <div class="cards">${list.map(placeCard).join('') || `<p class="empty">${f === '전체' ? `아직 ${k.label}이(가) 없어요. 지도에서 클릭하거나 ＋ 버튼으로 추가해 보세요.` : '해당하는 항목이 없어요'}</p>`}</div>`;
+}
+function placeCard(p) {
+  const meta = [p.cuisine, p.area, p.price].filter(Boolean).map(esc).join(' · ');
+  const n = p.checkin && p.checkout ? daysBetween(p.checkin, p.checkout) : null;
+  const url = safeUrl(p.link);
+  const si = STATUS[p.kind].indexOf(p.status);
+  return `
+    <article class="card">
+      <header><h3>${esc(p.name)}</h3>${p.status ? `<span class="badge s${si}">${esc(p.status)}</span>` : ''}</header>
+      ${meta ? `<p class="meta">${meta}</p>` : ''}
+      ${p.kind === 'stay' && p.checkin ? `<p class="meta">🗓 ${fmtD(p.checkin, false)} → ${fmtD(p.checkout, false)}${n > 0 ? ` · ${n}박` : ''}</p>` : ''}
+      ${p.rating ? `<p class="stars">${stars(p.rating)}</p>` : ''}
+      ${p.memo ? `<p class="memo">${esc(p.memo)}</p>` : ''}
+      ${p.address ? `<p class="addr">${esc(p.address)}</p>` : ''}
+      <footer>
+        ${hasLL(p) ? `<button class="btn small ghost" data-action="focus-place" data-id="${p.id}">🗺 지도</button>` : `<button class="btn small ghost" data-action="pick-place" data-id="${p.id}">📌 위치 지정</button>`}
+        ${url ? `<a class="btn small ghost" href="${esc(url)}" target="_blank" rel="noopener">🔗 링크</a>` : ''}
+        <span class="spacer"></span>
+        <button class="btn small ghost" data-action="edit-place" data-id="${p.id}">편집</button>
+        <button class="btn small ghost danger" data-action="delete-place" data-id="${p.id}">삭제</button>
+      </footer>
+    </article>`;
+}
+
+/* ---------- 미니 메모 ---------- */
+function renderMemos() {
+  const el = $('#memo-board');
+  if (!el) return;
+  const t = trip();
+  const cats = t.memoCategories;
+  if (ui.memoCat !== '전체' && !cats.includes(ui.memoCat)) ui.memoCat = '전체';
+  const counts = {};
+  t.memos.forEach((m) => { counts[m.category] = (counts[m.category] || 0) + 1; });
+  const list = t.memos.filter((m) => ui.memoCat === '전체' || m.category === ui.memoCat)
+    .sort((a, b) => (b.pinned - a.pinned) || (a.done - b.done) || (b.createdAt - a.createdAt));
+  const defCat = ui.memoCat !== '전체' ? ui.memoCat : cats[0];
+  el.innerHTML = `
+    <div class="panel-head">
+      <h2>📝 미니 메모</h2>
+      <button class="btn ghost small" data-action="manage-cats">분류 관리</button>
+    </div>
+    <div class="chips">${['전체', ...cats].map((c) => `<button class="chip ${ui.memoCat === c ? 'on' : ''}" data-action="memo-cat" data-cat="${esc(c)}">${esc(c)} <i>${c === '전체' ? t.memos.length : counts[c] || 0}</i></button>`).join('')}</div>
+    <div class="memo-add" style="--nc:${ui.memoColor}">
+      <select id="memo-cat-sel" aria-label="분류">${cats.map((c) => `<option ${c === defCat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <textarea id="memo-text" rows="2" placeholder="메모를 적고 Enter ↵  (줄바꿈은 Shift+Enter)"></textarea>
+      <div class="colors">${MEMO_COLORS.map((c) => `<button class="color ${c === ui.memoColor ? 'on' : ''}" style="--nc:${c}" data-action="memo-color" data-color="${c}" aria-label="색상"></button>`).join('')}</div>
+      <button class="btn primary" data-action="memo-add">추가</button>
+    </div>
+    <div class="memo-grid">${list.map(noteHTML).join('') || '<p class="empty">아직 메모가 없어요. 준비물, 할 일, 교통 팁 등을 적어 보세요.</p>'}</div>`;
+  $('#memo-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); addMemo(); }
+  });
+}
+function noteHTML(m) {
+  return `
+    <div class="note ${m.done ? 'done' : ''} ${m.pinned ? 'pinned' : ''}" style="--nc:${safeColor(m.color, MEMO_COLORS[0])}">
+      <header>
+        <span class="tag">${esc(m.category)}</span>
+        <span class="note-actions">
+          <button data-action="memo-pin" data-id="${m.id}" title="고정">${m.pinned ? '📌' : '📍'}</button>
+          <button data-action="memo-done" data-id="${m.id}" title="완료 표시">${m.done ? '☑︎' : '☐'}</button>
+          <button data-action="memo-del" data-id="${m.id}" title="삭제">✕</button>
+        </span>
+      </header>
+      <p data-action="memo-edit" data-id="${m.id}" title="클릭해서 수정">${esc(m.text)}</p>
+    </div>`;
+}
+function addMemo() {
+  const t = trip();
+  const text = $('#memo-text').value.trim();
+  if (!text) return;
+  t.memos.push({ id: uid(), category: $('#memo-cat-sel').value, text, color: ui.memoColor, pinned: false, done: false, createdAt: Date.now() });
+  changed();
+  $('#memo-text')?.focus();
+}
+function memoForm(m) {
+  const t = trip();
+  openModal({
+    title: '메모 수정',
+    body: `
+      <div class="grid">
+        ${fieldHTML(['category', '분류', 'select', { options: t.memoCategories.includes(m.category) ? t.memoCategories : [m.category, ...t.memoCategories] }], m.category)}
+        <div class="field"><span>색상</span><div class="swatches">${MEMO_COLORS.map((c) => `<label class="swatch" style="--s:${c}"><input type="radio" name="color" value="${c}" ${c === m.color ? 'checked' : ''}><i></i></label>`).join('')}</div></div>
+        ${fieldHTML(['text', '내용', 'textarea'], m.text)}
+      </div>`,
+    onSubmit: (fd) => {
+      const o = formToObj(fd);
+      if (!o.text) return false;
+      Object.assign(m, o);
+      changed();
+    },
+  });
+}
+function catForm() {
+  const t = trip();
+  openModal({
+    title: '메모 분류 관리',
+    body: `
+      <p class="muted small">이름을 바꾸거나 칸을 비우면 삭제돼요. 삭제된 분류의 메모는 첫 번째 분류로 옮겨집니다.</p>
+      <div class="cat-rows">
+        ${t.memoCategories.map((c) => `<input name="cat" data-orig="${esc(c)}" value="${esc(c)}">`).join('')}
+        <input name="cat" data-orig="" placeholder="＋ 새 분류">
+        <input name="cat" data-orig="" placeholder="＋ 새 분류">
+      </div>`,
+    onSubmit: (fd, form) => {
+      const next = [], rename = {};
+      $$('input[name=cat]', form).forEach((r) => {
+        const val = r.value.trim(), orig = r.dataset.orig;
+        if (val && !next.includes(val)) next.push(val);
+        if (orig) rename[orig] = val || null;
+      });
+      if (!next.length) next.push('기타');
+      t.memos.forEach((m) => { if (m.category in rename) m.category = rename[m.category] || next[0]; });
+      t.memoCategories = next;
+      changed();
+    },
+  });
+}
+
+/* ==========================================================
+   백업 / 가져오기
+   ========================================================== */
+function download(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function exportJSON() {
+  download(`여행책-백업-${todayStr()}.json`, new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }));
+  toast('백업 파일을 저장했어요');
+}
+$('#import-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const trips = Array.isArray(data) ? data : data.trips;
+    if (!Array.isArray(trips)) throw new Error('형식 오류');
+    let added = 0, updated = 0, skipped = 0;
+    trips.forEach((raw) => {
+      if (!raw || typeof raw !== 'object' || !raw.id || !raw.title) { skipped++; return; }
+      const t = normalizeTrip(raw);
+      const i = db.trips.findIndex((x) => x.id === t.id);
+      if (i < 0) { db.trips.push(t); added++; }
+      else if ((t.updatedAt || 0) > (db.trips[i].updatedAt || 0)) { db.trips[i] = t; updated++; }
+      else skipped++;
+    });
+    save();
+    if (ui.view === 'shelf') showShelf(); else { ui.view = ''; route(); }
+    toast(`가져오기 완료: 새 여행 ${added} · 업데이트 ${updated}${skipped ? ` · 건너뜀 ${skipped}` : ''}`);
+  } catch {
+    toast('올바른 여행책 백업 파일이 아니에요');
+  }
+});
+
+/* ==========================================================
+   PDF 내보내기 (인쇄 → PDF로 저장)
+   ========================================================== */
+function printHTML(t) {
+  let n = 0;
+  const num = new Map();
+  ['stay', 'sight', 'food', 'note'].forEach((k) => t.places.filter((p) => p.kind === k && hasLL(p)).forEach((p) => num.set(p.id, ++n)));
+  const sec = (title, html) => (html ? `<section class="p-sec"><h2>${title}</h2>${html}</section>` : '');
+  const rows = (kind) => t.places.filter((p) => p.kind === kind).map((p) => {
+    const meta = [p.cuisine, p.area, p.price, p.hours].filter(Boolean).map(esc).join(' · ');
+    const nights = p.checkin && p.checkout ? daysBetween(p.checkin, p.checkout) : null;
+    const url = safeUrl(p.link);
+    return `
+      <div class="p-item">
+        <div class="p-num" style="--pc:${KINDS[kind].color}">${num.get(p.id) || '·'}</div>
+        <div class="p-body">
+          <h3>${esc(p.name)} ${p.status ? `<span class="p-badge">${esc(p.status)}</span>` : ''} ${p.rating ? `<span class="p-stars">${stars(p.rating)}</span>` : ''}</h3>
+          ${meta ? `<p class="p-meta">${meta}</p>` : ''}
+          ${kind === 'stay' && p.checkin ? `<p class="p-meta">${fmtD(p.checkin)} → ${fmtD(p.checkout)}${nights > 0 ? ` (${nights}박)` : ''}</p>` : ''}
+          ${p.memo ? `<p class="p-memo">${esc(p.memo)}</p>` : ''}
+          ${p.address ? `<p class="p-addr">${esc(p.address)}</p>` : ''}
+          ${url ? `<p class="p-addr">${esc(url)}</p>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+  const flights = sortedFlights(t);
+  const memoCats = [...new Set([...t.memoCategories, ...t.memos.map((m) => m.category)])];
+  const memoHTML = memoCats.map((c) => {
+    const ms = t.memos.filter((m) => m.category === c).sort((a, b) => (b.pinned - a.pinned) || (a.createdAt - b.createdAt));
+    return ms.length ? `<div class="p-memo-group"><h3>${esc(c)}</h3><ul>${ms.map((m) => `<li class="${m.done ? 'done' : ''}">${m.done ? '☑' : '☐'} ${esc(m.text)}</li>`).join('')}</ul></div>` : '';
+  }).join('');
+  return `
+    <div class="p-cover" style="--c:${t.color}">
+      <div class="p-emoji">${esc(t.emoji || '✈️')}</div>
+      <div><h1>${esc(t.title)}</h1><p>${esc(t.destination || '')}${t.destination ? ' · ' : ''}${fmtRange(t.startDate, t.endDate)}</p></div>
+    </div>
+    ${sec('✈ 항공편', flights.length ? `<table class="p-table"><thead><tr><th>구분</th><th>편명</th><th>출발</th><th>도착</th><th>예약 / 좌석</th></tr></thead><tbody>${flights.map((f) => {
+      const d = fmtDT(f.depart), a = fmtDT(f.arrive);
+      return `<tr><td>${esc(f.type)}</td><td>${esc([f.airline, f.flightNo].filter(Boolean).join(' '))}</td><td><b>${esc(f.from)}</b> ${d.date} ${d.time}</td><td><b>${esc(f.to)}</b> ${a.date} ${a.time}</td><td>${esc([f.bookingRef, f.seat].filter(Boolean).join(' / '))}${f.memo ? `<br><small>${esc(f.memo)}</small>` : ''}</td></tr>`;
+    }).join('')}</tbody></table>` : '')}
+    ${n ? `<section class="p-sec"><h2>🗺 지도</h2><div id="print-map"></div><p class="p-legend">${Object.values(KINDS).map((k) => `<span style="--pc:${k.color}">${k.label}</span>`).join('')}</p></section>` : ''}
+    ${sec('🏨 숙소', rows('stay'))}
+    ${sec('📍 관광지', rows('sight'))}
+    ${sec('🍜 맛집', rows('food'))}
+    ${sec('✏️ 지도 메모', rows('note'))}
+    ${sec('📝 메모', memoHTML)}
+    <footer class="p-foot">여행책 · ${fmtD(todayStr())} 출력</footer>`;
+}
+async function exportPDF() {
+  const t = trip();
+  const root = $('#print-root');
+  cleanupPrint();
+  root.innerHTML = printHTML(t);
+  const pts = t.places.filter(hasLL);
+  if (window.L && pts.length) {
+    toast('지도를 준비하는 중…');
+    printMap = L.map('print-map', { zoomControl: false, fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false, inertia: false });
+    const tl = tileLayer().addTo(printMap);
+    let n = 0;
+    ['stay', 'sight', 'food', 'note'].forEach((k) => t.places.filter((p) => p.kind === k && hasLL(p)).forEach((p) => {
+      n++;
+      L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'pnum-wrap', html: `<div class="pnum" style="--pc:${KINDS[k].color}">${n}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(printMap);
+    }));
+    printMap.fitBounds(pts.map((p) => [p.lat, p.lng]), { padding: [30, 30], maxZoom: 15 });
+    await new Promise((res) => { tl.once('load', res); setTimeout(res, 6000); });
+  }
+  const prevTitle = document.title;
+  document.title = `${t.title} - 여행책`; // 저장 시 기본 파일명
+  window.print();
+  setTimeout(() => { document.title = prevTitle; }, 500);
+}
+function cleanupPrint() {
+  if (printMap) { printMap.remove(); printMap = null; }
+  $('#print-root').innerHTML = '';
+}
+window.addEventListener('afterprint', () => setTimeout(cleanupPrint, 300));
+
+/* ==========================================================
+   샘플 여행
+   ========================================================== */
+function sampleTrip() {
+  const s = addDays(todayStr(), 24), e = addDays(s, 4);
+  const id = uid;
+  return normalizeTrip({
+    id: id(), title: '도쿄 겨울 여행 (샘플)', destination: '일본 도쿄', emoji: '🗼', color: '#c8553d', status: 'planning',
+    startDate: s, endDate: e, createdAt: Date.now(), updatedAt: Date.now(),
+    flights: [
+      { id: id(), type: '출국', airline: '대한항공', flightNo: 'KE703', from: 'ICN', to: 'NRT', depart: `${s}T09:00`, arrive: `${s}T11:25`, bookingRef: 'ABC123', seat: '32A', terminal: 'T2', memo: '위탁수하물 23kg' },
+      { id: id(), type: '귀국', airline: '대한항공', flightNo: 'KE704', from: 'NRT', to: 'ICN', depart: `${e}T13:00`, arrive: `${e}T15:40`, bookingRef: 'ABC123', seat: '30C', terminal: '', memo: '' },
+    ],
+    places: [
+      { id: id(), kind: 'stay', name: '신주쿠 프린스 호텔', status: '예약완료', area: '신주쿠', price: '₩180,000', checkin: s, checkout: e, rating: 4, link: '', memo: '세이부신주쿠역 바로 위. 조식 불포함.', address: '도쿄도 신주쿠구 가부키초', lat: 35.6946, lng: 139.7006 },
+      { id: id(), kind: 'stay', name: '아사쿠사 게스트하우스', status: '후보', area: '아사쿠사', price: '₩90,000', rating: 3, memo: '저렴하지만 공용 욕실', address: '도쿄도 다이토구 아사쿠사', lat: 35.7119, lng: 139.7967 },
+      { id: id(), kind: 'sight', name: '센소지', status: '꼭 가기', hours: '06:00–17:00 · 무료', memo: '아침 일찍 가면 한적함', address: '도쿄도 다이토구 아사쿠사 2-3-1', lat: 35.7148, lng: 139.7967 },
+      { id: id(), kind: 'sight', name: '시부야 스카이', status: '가고싶음', hours: '10:00–22:30 · ¥2,500', memo: '일몰 시간대 예약 필수!', address: '도쿄도 시부야구 시부야 2-24-12', lat: 35.6585, lng: 139.7022 },
+      { id: id(), kind: 'sight', name: '메이지 신궁', status: '가고싶음', address: '도쿄도 시부야구 요요기카미조노초 1-1', lat: 35.6764, lng: 139.6993 },
+      { id: id(), kind: 'food', name: '이치란 시부야점', status: '꼭 가기', cuisine: '라멘', area: '시부야', price: '¥1,200', rating: 4, memo: '24시간 · 웨이팅 있음', lat: 35.6614, lng: 139.7010 },
+      { id: id(), kind: 'food', name: '츠키지 장외시장', status: '가고싶음', cuisine: '해산물 · 시장', area: '츠키지', price: '¥2,000~', rating: 0, memo: '아침 일찍! 계란말이, 참치', lat: 35.6655, lng: 139.7707 },
+      { id: id(), kind: 'note', name: '스이카 충전', memo: '공항 JR역에서 웰컴 스이카 구매', lat: 35.7647, lng: 140.3863 },
+    ],
+    memoCategories: [...DEFAULT_MEMO_CATS],
+    memos: [
+      { id: id(), category: '준비물', text: '돼지코 어댑터 (일본은 110V 11자)', color: MEMO_COLORS[0], pinned: true, done: false, createdAt: Date.now() - 5000 },
+      { id: id(), category: '준비물', text: '보조배터리, 상비약', color: MEMO_COLORS[0], pinned: false, done: true, createdAt: Date.now() - 4000 },
+      { id: id(), category: '할 일', text: '시부야 스카이 일몰 시간 예약하기', color: MEMO_COLORS[1], pinned: false, done: false, createdAt: Date.now() - 3000 },
+      { id: id(), category: '교통', text: '나리타 → 신주쿠: 나리타 익스프레스 약 80분\n왕복권이 더 저렴', color: MEMO_COLORS[3], pinned: false, done: false, createdAt: Date.now() - 2000 },
+      { id: id(), category: '예산', text: '엔화 5만엔 환전 / 트래블카드 충전', color: MEMO_COLORS[2], pinned: false, done: false, createdAt: Date.now() - 1000 },
+    ],
+  });
+}
+
+/* ==========================================================
+   이벤트 & 라우팅
+   ========================================================== */
+const actions = {
+  'new-trip': () => tripForm(),
+  'sample-trip': () => { const t = sampleTrip(); db.trips.push(t); save(); location.hash = `#/trip/${t.id}`; },
+  'edit-trip': () => tripForm(trip()),
+  'export-json': exportJSON,
+  'import-json': () => $('#import-file').click(),
+  'export-pdf': exportPDF,
+  'tab': (d) => showTab(d.tab),
+  'add-flight': () => flightForm(),
+  'edit-flight': (d) => flightForm(trip().flights.find((f) => f.id === d.id)),
+  'add-place': (d) => placeForm({ kind: d.kind }),
+  'add-place-at': (d) => { const ll = ui.clickLL; map?.closePopup(); placeForm({ kind: d.kind, draft: ll }); },
+  'edit-place': (d) => { map?.closePopup(); placeForm({ place: findPlace(d.id) }); },
+  'delete-place': (d) => { const p = findPlace(d.id); if (p && confirm(`'${p.name}'을(를) 삭제할까요?`)) deletePlace(d.id); },
+  'focus-place': (d) => focusPlace(d.id),
+  'pick-place': (d) => startPick(d.id),
+  'cancel-pick': () => { ui.pick = null; updateHint(); },
+  'fit-all': () => fitTrip(false),
+  'toggle-kind': (d) => {
+    ui.mapKinds.has(d.kind) ? ui.mapKinds.delete(d.kind) : ui.mapKinds.add(d.kind);
+    renderKindFilter(); renderPinList(); refreshMarkers();
+  },
+  'status-filter': (d) => { ui.statusFilter[d.kind] = d.status; renderPlaceCards(d.kind); },
+  'geo-search': mapSearch,
+  'geo-pick': (d) => { const r = ui.geoResults[+d.i]; if (r && map) showAddPopup([r.lat, r.lng], r); },
+  'geo-clear': () => { $('#geo-results').innerHTML = ''; },
+  'loc-search': locSearch,
+  'loc-pick': (d) => setFormLL(ui.locResults[+d.i]),
+  'loc-clear': () => setFormLL(null),
+  'memo-cat': (d) => { ui.memoCat = d.cat; renderMemos(); },
+  'memo-add': addMemo,
+  'memo-color': (d, el) => {
+    ui.memoColor = d.color;
+    $$('.memo-add .color').forEach((b) => b.classList.toggle('on', b === el));
+    $('.memo-add').style.setProperty('--nc', d.color);
+  },
+  'memo-pin': (d) => { const m = trip().memos.find((x) => x.id === d.id); m.pinned = !m.pinned; changed(); },
+  'memo-done': (d) => { const m = trip().memos.find((x) => x.id === d.id); m.done = !m.done; changed(); },
+  'memo-del': (d) => {
+    const t = trip();
+    const i = t.memos.findIndex((x) => x.id === d.id);
+    const [m] = t.memos.splice(i, 1);
+    changed();
+    toast('메모를 삭제했어요', () => { t.memos.splice(i, 0, m); changed(); });
+  },
+  'memo-edit': (d) => memoForm(trip().memos.find((x) => x.id === d.id)),
+  'manage-cats': catForm,
+};
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const fn = actions[el.dataset.action];
+  if (!fn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  fn(el.dataset, el, e);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ui.pick && !$('#modal').open) { ui.pick = null; updateHint(); }
+});
+
+function route() {
+  const m = location.hash.match(/^#\/trip\/([\w-]+)/);
+  if (m && db.trips.some((t) => t.id === m[1])) openTrip(m[1]);
+  else showShelf();
+}
+window.addEventListener('hashchange', () => { closeModal(); route(); });
+// 다른 탭에서 데이터가 바뀌면 다시 불러오기
+window.addEventListener('storage', (e) => {
+  if (e.key !== STORE_KEY) return;
+  db = load();
+  const keepTab = ui.tab;
+  ui.view = '';
+  route();
+  if (ui.view === 'trip') showTab(keepTab);
+});
+route();
+
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
