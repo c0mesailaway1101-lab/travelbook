@@ -305,6 +305,12 @@ async function helper(path, params) {
     return r.ok ? await r.json() : null;
   } catch { return null; }
 }
+/** 검색 영역(viewbox 문자열) 안의 결과만 남김 */
+function inArea(list, area) {
+  if (!area) return list;
+  const [w, n, e, so] = area.split(',').map(Number);
+  return list.filter((r) => r.lng >= w && r.lng <= e && r.lat >= so && r.lat <= n);
+}
 /** 한글 이름을 영어·일본어로 바꿔서 다시 검색 */
 async function translatedSearch(q, area) {
   const t = trip();
@@ -312,7 +318,7 @@ async function translatedSearch(q, area) {
   if (!tr) return [];
   for (const term of [tr.en, tr.ja].filter(Boolean)) {
     let res = area ? await nominatim(term, area, true) : [];
-    if (!res.length && HAS_JA.test(term)) res = await gsiSearch(term).catch(() => []);
+    if (!res.length && HAS_JA.test(term)) res = inArea(await gsiSearch(term).catch(() => []), area);
     if (!res.length && !area) res = await nominatim(term, null, false);
     if (res.length) {
       res.forEach((r) => { r.address = `🔤 "${term}"(으)로 찾음 · ${r.address}`; });
@@ -338,7 +344,7 @@ async function searchPlaces(q) {
   if (area) res = await nominatim(q, area, true);
   if (!res.length && area && HAS_KO.test(q) && /\s/.test(q)) res = await nominatim(q.replace(/\s+/g, ''), area, true);
   const g = await gsi;
-  if (looksAddr) res = [...g, ...res]; else if (!res.length) res = g;
+  if (looksAddr) res = [...g, ...res]; else if (!res.length) res = inArea(g, area);
   if (!res.length && HAS_KO.test(q)) res = await translatedSearch(q, area);
   if (!res.length) {
     res = await nominatim(q, area, false);
