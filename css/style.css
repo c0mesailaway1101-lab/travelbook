@@ -194,6 +194,67 @@ a { color: inherit; }
 .trip-main { flex: 1; min-height: 0; display: flex; }
 .panels { flex: 1; min-width: 0; min-height: 0; position: relative; }
 
+/* ---------- 일정 ---------- */
+.days { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.day { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.day > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); border-top: 4px solid var(--c); }
+.day h3 { font-size: 17px; }
+.day h3 small { font: 500 13px var(--sans); color: var(--ink-3); margin-left: 4px; }
+.day-items { list-style: none; margin: 0; padding: 6px 0; }
+.it { display: flex; align-items: flex-start; gap: 10px; padding: 7px 14px; }
+.it:hover { background: var(--paper-2); }
+.it-time { flex: none; width: 44px; font: 600 13px/1.6 var(--sans); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.it-body { flex: 1; min-width: 0; cursor: pointer; }
+.it-body b { font-weight: 500; display: flex; align-items: center; gap: 6px; word-break: break-word; }
+.it-body small { display: block; color: var(--ink-3); font-size: 12.5px; white-space: pre-wrap; }
+.it.auto { color: var(--ink-2); }
+.it.auto .it-body { cursor: default; }
+.it.auto b { font-weight: 400; }
+.it-actions { display: flex; opacity: .4; }
+.it:hover .it-actions { opacity: 1; }
+.it-empty { padding: 10px 14px; color: var(--ink-3); font-size: 13.5px; }
+.it-num {
+  flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--pc, var(--ink)); color: #fff; font: 700 11px/1 var(--sans);
+}
+.it-add { display: flex; gap: 6px; padding: 10px 12px 12px; border-top: 1px dashed var(--line); }
+.it-add input { min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper-2); font: inherit; font-size: 14px; }
+.it-add .it-time-in { flex: none; width: 92px; }
+.it-add .it-title-in { flex: 1; }
+.day-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 10px 0 4px; }
+.day-filter .chip { padding: 3px 10px; }
+.route-list { list-style: none; margin: 6px 0 4px; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; counter-reset: r; }
+.route-list li { display: flex; align-items: center; gap: 8px; padding: 4px 4px; cursor: pointer; border-radius: 6px; counter-increment: r; font-size: 14px; }
+.route-list li:hover { background: var(--paper-2); }
+.route-list .it-num::before { content: counter(r); }
+.route-list small { margin-left: auto; color: var(--ink-3); }
+.pin.route span { font: 700 14px/1 var(--sans); color: #fff; }
+
+/* ---------- 체크리스트 · 짐 ---------- */
+.list-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+.progress { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; }
+.progress span { display: block; height: 100%; background: var(--c); border-radius: inherit; transition: width .3s; }
+.progress-text { margin: 6px 0 16px; font-size: 13px; color: var(--ink-2); }
+.list-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; align-items: start; }
+.list-group { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 12px 10px; box-shadow: var(--shadow); }
+.list-group h3 { display: flex; align-items: center; gap: 6px; font-size: 16px; margin: 0 2px 6px; }
+.list-group h3 i { font: 500 12px var(--sans); color: var(--ink-3); font-style: normal; }
+.list-group ul { list-style: none; margin: 0; padding: 0; }
+.li { display: flex; align-items: center; gap: 10px; padding: 5px 2px; border-radius: 6px; }
+.li:hover { background: var(--paper-2); }
+.ck {
+  flex: none; width: 22px; height: 22px; border-radius: 6px; border: 1.5px solid var(--ink-3); background: var(--card);
+  display: grid; place-items: center; cursor: pointer; color: #fff; font: 700 14px/1 var(--sans); padding: 0;
+}
+.li.done .ck { background: var(--c); border-color: var(--c); }
+.li-text { flex: 1; min-width: 0; cursor: text; font-size: 14.5px; word-break: break-word; }
+.li.done .li-text { color: var(--ink-3); text-decoration: line-through; }
+.li-del { opacity: 0; }
+.li:hover .li-del { opacity: .6; }
+.li-all { padding: 4px 2px; }
+.li-add { width: 100%; margin-top: 6px; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 8px; background: transparent; font: inherit; font-size: 14px; }
+.li-add:focus { outline: none; border-style: solid; border-color: var(--ink-3); background: var(--paper-2); }
+
 /* ---------- 메모장 (오른쪽 접이식) ---------- */
 .notepad {
   flex: none; width: 44px; display: flex; flex-direction: column;
@@ -405,6 +466,9 @@ dialog#modal::backdrop { background: rgba(40, 30, 20, .35); backdrop-filter: blu
   .memo-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .grid { grid-template-columns: 1fr; }
   .cards { grid-template-columns: 1fr; }
+  .days, .list-groups { grid-template-columns: 1fr; }
+  .li-del { opacity: .5; }
+  .it-actions { opacity: 1; }
 }
 
 /* ==========================================================
