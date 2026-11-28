@@ -1,7 +1,7 @@
 // 여행책 service worker: 오프라인에서도 앱과 한번 본 지도 타일을 열 수 있게 캐시합니다.
-const SHELL_CACHE = 'travelbook-shell-v3';
+const SHELL_CACHE = 'travelbook-shell-v4';
 const TILE_CACHE = 'travelbook-tiles-v1';
-const MAX_TILES = 3000;
+const MAX_TILES = 2000;
 const SHELL = ['./', './index.html', './css/style.css', './js/app.js', './manifest.webmanifest', './icons/icon.svg'];
 
 self.addEventListener('install', (e) => {
@@ -29,8 +29,18 @@ self.addEventListener('fetch', (e) => {
   // 장소 검색은 항상 네트워크
   if (url.hostname.includes('nominatim')) return;
 
-  // 지도 타일: 캐시 우선
-  if (url.hostname === 'tile.openstreetmap.org') {
+  // 벡터 지도 스타일/타일 목록: 버전이 바뀌므로 네트워크 우선, 오프라인이면 캐시
+  if (url.hostname === 'tiles.openfreemap.org' && (url.pathname.startsWith('/styles/') || /^\/[\w-]+$/.test(url.pathname))) {
+    e.respondWith(
+      fetch(req)
+        .then((res) => { if (res.ok) { const copy = res.clone(); caches.open(TILE_CACHE).then((c) => c.put(req, copy)); } return res; })
+        .catch(() => caches.match(req)),
+    );
+    return;
+  }
+
+  // 지도 타일 · 글꼴 · 아이콘: 캐시 우선 (OpenFreeMap 타일 주소에는 버전이 들어 있음)
+  if (url.hostname === 'tile.openstreetmap.org' || url.hostname === 'tiles.openfreemap.org') {
     e.respondWith(caches.open(TILE_CACHE).then(async (c) => {
       const hit = await c.match(req);
       if (hit) return hit;
@@ -42,7 +52,7 @@ self.addEventListener('fetch', (e) => {
   }
 
   // 라이브러리 · 폰트: 캐시 우선
-  if (['cdnjs.cloudflare.com', 'fonts.googleapis.com', 'fonts.gstatic.com'].includes(url.hostname)) {
+  if (['cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'].includes(url.hostname)) {
     e.respondWith(caches.open(SHELL_CACHE).then(async (c) => {
       const hit = await c.match(req);
       if (hit) return hit;

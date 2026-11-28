@@ -236,6 +236,95 @@ async function geocode(q, viewbox) {
     lng: +(+x.lon).toFixed(6),
   }));
 }
+/* ---------- 장소 검색: 구글지도 링크 · 좌표 · 일본 주소 · 여행지 우선 ---------- */
+const HAS_JA = /[\u3040-\u30ff\u3400-\u9fff]/;
+const HAS_KO = /[\uac00-\ud7a3]/;
+/** 구글지도 링크나 "26.69, 127.87" 같은 좌표에서 위치 꺼내기 */
+function parseLocationText(q) {
+  let s = q.trim();
+  try { s = decodeURIComponent(s); } catch { /* keep */ }
+  const num = '(-?\\d{1,3}\\.\\d+)';
+  const isUrl = /^https?:\/\//.test(s);
+  const pats = isUrl
+    ? [new RegExp(`!3d${num}!4d${num}`), new RegExp(`@${num},${num}`), new RegExp(`[?&](?:q|query|ll|center|destination)=(?:loc:)?${num},\\s*${num}`)]
+    : [new RegExp(`^${num}\\s*,\\s*${num}$`)];
+  for (const re of pats) {
+    const m = s.match(re);
+    if (m && Math.abs(+m[1]) <= 90 && Math.abs(+m[2]) <= 180) {
+      const name = isUrl ? (s.match(/\/place\/([^/@?]+)/)?.[1] || '').replace(/\+/g, ' ') : '';
+      return { lat: +(+m[1]).toFixed(6), lng: +(+m[2]).toFixed(6), name: name || '선택한 위치', address: isUrl ? '구글지도 링크에서 가져온 위치' : '' };
+    }
+  }
+  return null;
+}
+/** 일본 국토지리원 주소 검색 (무료 · 일본어 주소/지명) */
+async function gsiSearch(q) {
+  const r = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`);
+  if (!r.ok) return [];
+  return (await r.json()).slice(0, 6).map((f) => ({
+    name: f.properties.title,
+    address: `${f.properties.title} (일본 주소 검색)`,
+    lat: +f.geometry.coordinates[1].toFixed(6),
+    lng: +f.geometry.coordinates[0].toFixed(6),
+  }));
+}
+/** 여행지 주변을 우선으로 찾는 영역: 지금 지도 화면 → 저장된 화면 → 장소들, 최소 ±0.6° */
+function searchArea() {
+  const t = trip();
+  let c, span = 0.6;
+  if (map) {
+    const b = map.getBounds();
+    c = b.getCenter();
+    span = Math.max(span, (b.getNorth() - b.getSouth()) / 2, (b.getEast() - b.getWest()) / 2);
+  } else if (t?.mapView) c = { lat: t.mapView.lat, lng: t.mapView.lng };
+  else {
+    const pts = t?.places.filter(hasLL) || [];
+    if (pts.length) c = { lat: pts.reduce((a, p) => a + p.lat, 0) / pts.length, lng: pts.reduce((a, p) => a + p.lng, 0) / pts.length };
+  }
+  if (!c || span > 20) return null;
+  return [c.lng - span, c.lat + span, c.lng + span, c.lat - span].map((n) => n.toFixed(4)).join(',');
+}
+async function nominatim(q, viewbox, bounded) {
+  const params = new URLSearchParams({ format: 'jsonv2', limit: '6', 'accept-language': 'ko', q });
+  if (viewbox) { params.set('viewbox', viewbox); if (bounded) params.set('bounded', '1'); }
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
+  if (!r.ok) throw new Error('geocode failed');
+  return (await r.json()).map((x) => ({
+    name: x.name || x.display_name.split(',')[0],
+    address: x.display_name,
+    lat: +(+x.lat).toFixed(6),
+    lng: +(+x.lon).toFixed(6),
+  }));
+}
+async function searchPlaces(q) {
+  const loc = parseLocationText(q);
+  if (loc) return [loc];
+  if (/^https?:\/\//.test(q.trim())) {
+    const e = new Error('link'); e.code = 'link'; throw e;
+  }
+  const area = searchArea();
+  const looksAddr = HAS_JA.test(q) && /[0-9０-９]|[都道府県市区町村]|丁目|番地/.test(q);
+  const gsi = HAS_JA.test(q) ? gsiSearch(q).catch(() => []) : Promise.resolve([]);
+  let res = [];
+  if (area) res = await nominatim(q, area, true);
+  if (!res.length && area && HAS_KO.test(q) && /\s/.test(q)) res = await nominatim(q.replace(/\s+/g, ''), area, true);
+  const g = await gsi;
+  if (looksAddr) res = [...g, ...res]; else if (!res.length) res = g;
+  if (!res.length) {
+    res = await nominatim(q, area, false);
+    if (!res.length && HAS_KO.test(q) && /\s/.test(q)) res = await nominatim(q.replace(/\s+/g, ''), area, false);
+    if (area) res.forEach((r) => { r.address = `⚠️ 여행 지역 밖 · ${r.address}`; });
+  }
+  const seen = new Set();
+  return res.filter((r) => { const k = `${r.lat.toFixed(4)},${r.lng.toFixed(4)}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
+}
+function searchErrorHTML(e) {
+  return e?.code === 'link'
+    ? '<p class="muted small">이 링크에는 위치 정보가 없어요. 구글지도를 <b>컴퓨터 브라우저</b>에서 열고 주소창의 긴 링크를 복사해 주세요. (휴대폰 짧은 링크 maps.app.goo.gl은 안 돼요)</p>'
+    : '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
+}
+const NO_RESULT = '<p class="muted small">결과가 없어요. 일본어 이름·주소나 영어로 찾아보거나, 구글지도 링크를 붙여넣어 보세요.</p>';
+
 async function reverseGeocode(lat, lng) {
   const params = new URLSearchParams({ format: 'jsonv2', lat, lon: lng, zoom: '18', 'accept-language': 'ko' });
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`);
@@ -377,7 +466,7 @@ function openTrip(id) {
         <section class="panel" data-panel="map">
           <aside class="map-side">
             <div class="search">
-              <input id="geo-q" type="search" placeholder="장소 검색 (예: 센소지)" autocomplete="off">
+              <input id="geo-q" type="search" placeholder="장소·주소 검색, 구글지도 링크" autocomplete="off">
               <button class="btn primary small" data-action="geo-search">검색</button>
             </div>
             <div id="geo-results"></div>
@@ -568,6 +657,56 @@ function pinIcon(kind) {
     iconSize: [34, 42], iconAnchor: [17, 40], popupAnchor: [0, -36],
   });
 }
+/* 지도 바탕: OpenFreeMap 벡터 지도 (글자를 한글 + 영어로 표시). WebGL이 안 되면 OSM 이미지 지도로 대체 */
+const VECTOR_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const VECTOR_ATTR = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
+// 한글 이름이 있으면 "한글 + (작게) 영어", 없으면 영어, 둘 다 없으면 현지어
+const LABEL_KO_EN = ['case',
+  ['has', 'name:ko'], ['format',
+    ['get', 'name:ko'], {},
+    ['case', ['all', ['has', 'name:en'], ['!=', ['get', 'name:en'], ['get', 'name:ko']]], ['concat', '\n', ['get', 'name:en']], ''], { 'font-scale': 0.78 }],
+  ['has', 'name:en'], ['get', 'name:en'],
+  ['get', 'name']];
+let glOK;
+function canUseGL() {
+  if (glOK !== undefined) return glOK;
+  try {
+    const c = document.createElement('canvas');
+    glOK = !!(window.maplibregl && L.maplibreGL && (c.getContext('webgl2') || c.getContext('webgl')));
+  } catch { glOK = false; }
+  return glOK;
+}
+function localizeLabels(gm) {
+  const apply = () => {
+    for (const l of gm.getStyle()?.layers || []) {
+      const tf = l.type === 'symbol' && l.layout?.['text-field'];
+      if (tf && JSON.stringify(tf).includes('name')) gm.setLayoutProperty(l.id, 'text-field', LABEL_KO_EN);
+    }
+  };
+  if (gm.isStyleLoaded()) apply();
+  gm.on('style.load', apply);
+}
+/** 바탕 지도를 leaflet 지도에 붙이고, 다 그려지면 끝나는 Promise와 함께 돌려줌 */
+function addBaseLayer(lmap, glOpts = {}) {
+  if (canUseGL()) {
+    try {
+      const gl = L.maplibreGL({ style: VECTOR_STYLE, attribution: VECTOR_ATTR, ...glOpts }).addTo(lmap);
+      // 지도 위치가 정해진 뒤에야 벡터 지도가 만들어지므로 whenReady에서 설정
+      const ready = new Promise((res) => {
+        setTimeout(res, 8000);
+        lmap.whenReady(() => {
+          const gm = gl.getMaplibreMap();
+          if (!gm) { res(); return; }
+          localizeLabels(gm);
+          gm.once('idle', res);
+        });
+      });
+      return { layer: gl, get gm() { return gl.getMaplibreMap(); }, ready };
+    } catch { /* fall back */ }
+  }
+  const tl = tileLayer().addTo(lmap);
+  return { layer: tl, ready: new Promise((res) => { tl.once('load', res); setTimeout(res, 6000); }) };
+}
 function tileLayer() {
   return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -578,7 +717,7 @@ function ensureMap() {
   if (map) return;
   if (!window.L) { $('#map').innerHTML = '<p class="map-error">지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.</p>'; return; }
   map = L.map('map', { zoomControl: true, worldCopyJump: true });
-  tileLayer().addTo(map);
+  addBaseLayer(map);
   markerLayer = L.layerGroup().addTo(map);
   map.on('click', onMapClick);
   map.on('moveend', () => {
@@ -697,14 +836,13 @@ async function mapSearch() {
   if (!q) return;
   box.innerHTML = '<p class="muted small">검색 중…</p>';
   try {
-    let vb;
-    if (map) { const b = map.getBounds(); vb = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map((n) => n.toFixed(4)).join(','); }
-    ui.geoResults = await geocode(q, vb);
+    ui.geoResults = await searchPlaces(q);
     box.innerHTML = ui.geoResults.length
       ? `<ul class="results">${ui.geoResults.map((r, i) => `<li><button data-action="geo-pick" data-i="${i}"><b>${esc(r.name)}</b><small>${esc(r.address)}</small></button></li>`).join('')}</ul><button class="link-btn" data-action="geo-clear">결과 닫기</button>`
-      : '<p class="muted small">검색 결과가 없어요. 다른 이름이나 영어로 시도해 보세요.</p>';
-  } catch {
-    box.innerHTML = '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
+      : NO_RESULT;
+    if (ui.geoResults.length === 1 && map) showAddPopup([ui.geoResults[0].lat, ui.geoResults[0].lng], ui.geoResults[0]);
+  } catch (e) {
+    box.innerHTML = searchErrorHTML(e);
   }
 }
 function renderKindFilter() {
@@ -747,7 +885,7 @@ function placeForm({ kind, place, draft }) {
         ${fieldHTML(['address', '주소', 'text', { wide: true }], v.address)}
         <div class="field wide loc">
           <span>위치</span>
-          <div class="loc-row"><input id="loc-q" type="search" placeholder="장소명이나 주소로 위치 검색" value="${esc(place ? '' : v.name || '')}"><button type="button" class="btn small" data-action="loc-search">검색</button></div>
+          <div class="loc-row"><input id="loc-q" type="search" placeholder="장소명·주소·구글지도 링크로 위치 검색" value="${esc(place ? '' : v.name || '')}"><button type="button" class="btn small" data-action="loc-search">검색</button></div>
           <div id="loc-results"></div>
           <div class="loc-current"><span id="loc-text">${llText()}</span> <button type="button" class="link-btn" data-action="loc-clear" ${v.lat != null && v.lat !== '' ? '' : 'hidden'}>위치 지우기</button></div>
           <input type="hidden" name="lat" value="${esc(v.lat ?? '')}"><input type="hidden" name="lng" value="${esc(v.lng ?? '')}">
@@ -800,16 +938,12 @@ async function locSearch() {
   if (!q) return;
   box.innerHTML = '<p class="muted small">검색 중…</p>';
   try {
-    let vb;
-    const t = trip();
-    if (map) { const b = map.getBounds(); vb = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map((n) => n.toFixed(4)).join(','); }
-    else if (t.mapView) { const { lat, lng } = t.mapView; vb = [lng - 1, lat + 1, lng + 1, lat - 1].join(','); }
-    ui.locResults = await geocode(q, vb);
+    ui.locResults = await searchPlaces(q);
     box.innerHTML = ui.locResults.length
       ? `<ul class="results">${ui.locResults.map((r, i) => `<li><button type="button" data-action="loc-pick" data-i="${i}"><b>${esc(r.name)}</b><small>${esc(r.address)}</small></button></li>`).join('')}</ul>`
-      : '<p class="muted small">결과가 없어요. 다른 이름이나 영어로 시도해 보세요.</p>';
-  } catch {
-    box.innerHTML = '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
+      : NO_RESULT;
+  } catch (e) {
+    box.innerHTML = searchErrorHTML(e);
   }
 }
 function setFormLL(r) {
@@ -1075,14 +1209,26 @@ async function exportPDF() {
   if (window.L && pts.length) {
     toast('지도를 준비하는 중…');
     printMap = L.map('print-map', { zoomControl: false, fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false, inertia: false });
-    const tl = tileLayer().addTo(printMap);
     let n = 0;
     ['stay', 'sight', 'food', 'note'].forEach((k) => t.places.filter((p) => p.kind === k && hasLL(p)).forEach((p) => {
       n++;
       L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'pnum-wrap', html: `<div class="pnum" style="--pc:${KINDS[k].color}">${n}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(printMap);
     }));
     printMap.fitBounds(pts.map((p) => [p.lat, p.lng]), { padding: [30, 30], maxZoom: 15 });
-    await new Promise((res) => { tl.once('load', res); setTimeout(res, 6000); });
+    const base = addBaseLayer(printMap, { preserveDrawingBuffer: true, interactive: false, fadeDuration: 0 });
+    await base.ready;
+    // 인쇄 시 WebGL 화면이 빠지는 브라우저가 있어서 이미지로 바꿔 끼움
+    if (base.gm) {
+      try {
+        const c = base.gm.getCanvas();
+        const img = new Image();
+        img.src = c.toDataURL('image/png');
+        img.className = 'print-gl-img';
+        img.style.cssText = `position:absolute;left:0;top:0;width:${c.style.width};height:${c.style.height}`;
+        c.after(img);
+        c.style.visibility = 'hidden';
+      } catch { /* 그대로 인쇄 */ }
+    }
   }
   const prevTitle = document.title;
   document.title = `${t.title} - 여행책`; // 저장 시 기본 파일명
