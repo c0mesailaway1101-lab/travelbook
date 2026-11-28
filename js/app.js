@@ -296,11 +296,40 @@ async function nominatim(q, viewbox, bounded) {
     lng: +(+x.lon).toFixed(6),
   }));
 }
+/* 여행책 도우미 서버 (Cloudflare Worker, cloudflare/worker.js): 구글지도 짧은 링크 풀기 · 한글 이름 번역 */
+const HELPER_URL = '';
+async function helper(path, params) {
+  if (!HELPER_URL) return null;
+  try {
+    const r = await fetch(`${HELPER_URL}${path}?${new URLSearchParams(params)}`);
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+/** 한글 이름을 영어·일본어로 바꿔서 다시 검색 */
+async function translatedSearch(q, area) {
+  const t = trip();
+  const tr = await helper('/translate', { q, area: t?.destination || '' });
+  if (!tr) return [];
+  for (const term of [tr.en, tr.ja].filter(Boolean)) {
+    let res = area ? await nominatim(term, area, true) : [];
+    if (!res.length && HAS_JA.test(term)) res = await gsiSearch(term).catch(() => []);
+    if (!res.length && !area) res = await nominatim(term, null, false);
+    if (res.length) {
+      res.forEach((r) => { r.address = `🔤 "${term}"(으)로 찾음 · ${r.address}`; });
+      return res;
+    }
+  }
+  return [];
+}
 async function searchPlaces(q) {
-  const loc = parseLocationText(q);
+  let loc = parseLocationText(q);
   if (loc) return [loc];
   if (/^https?:\/\//.test(q.trim())) {
-    const e = new Error('link'); e.code = 'link'; throw e;
+    // 짧은 링크(maps.app.goo.gl 등)는 도우미 서버로 긴 주소를 알아낸 뒤 다시 해석
+    const r = await helper('/resolve', { url: q.trim() });
+    loc = r?.url && parseLocationText(r.url);
+    if (loc) return [loc];
+    const e = new Error('link'); e.code = HELPER_URL ? 'link' : 'shortlink'; throw e;
   }
   const area = searchArea();
   const looksAddr = HAS_JA.test(q) && /[0-9０-９]|[都道府県市区町村]|丁目|番地/.test(q);
@@ -310,6 +339,7 @@ async function searchPlaces(q) {
   if (!res.length && area && HAS_KO.test(q) && /\s/.test(q)) res = await nominatim(q.replace(/\s+/g, ''), area, true);
   const g = await gsi;
   if (looksAddr) res = [...g, ...res]; else if (!res.length) res = g;
+  if (!res.length && HAS_KO.test(q)) res = await translatedSearch(q, area);
   if (!res.length) {
     res = await nominatim(q, area, false);
     if (!res.length && HAS_KO.test(q) && /\s/.test(q)) res = await nominatim(q.replace(/\s+/g, ''), area, false);
@@ -319,9 +349,9 @@ async function searchPlaces(q) {
   return res.filter((r) => { const k = `${r.lat.toFixed(4)},${r.lng.toFixed(4)}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
 }
 function searchErrorHTML(e) {
-  return e?.code === 'link'
-    ? '<p class="muted small">이 링크에는 위치 정보가 없어요. 구글지도를 <b>컴퓨터 브라우저</b>에서 열고 주소창의 긴 링크를 복사해 주세요. (휴대폰 짧은 링크 maps.app.goo.gl은 안 돼요)</p>'
-    : '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
+  if (e?.code === 'shortlink') return '<p class="muted small">짧은 링크는 아직 읽을 수 없어요. 링크를 브라우저에서 열고 주소창의 긴 링크를 복사해 붙여넣어 주세요.</p>';
+  if (e?.code === 'link') return '<p class="muted small">이 링크에서 위치를 찾지 못했어요. 구글지도에서 장소를 연 뒤 공유 링크를 다시 복사해 보세요.</p>';
+  return '<p class="muted small">검색에 실패했어요 (인터넷 연결 확인)</p>';
 }
 const NO_RESULT = '<p class="muted small">결과가 없어요. 일본어 이름·주소나 영어로 찾아보거나, 구글지도 링크를 붙여넣어 보세요.</p>';
 
