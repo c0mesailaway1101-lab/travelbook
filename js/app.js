@@ -297,7 +297,7 @@ async function nominatim(q, viewbox, bounded) {
   }));
 }
 /* 여행책 도우미 서버 (Cloudflare Worker, cloudflare/worker.js): 구글지도 짧은 링크 풀기 · 한글 이름 번역 */
-const HELPER_URL = '';
+const HELPER_URL = 'https://travelbook-helper.c0me-sail-away1101-ab1.workers.dev';
 async function helper(path, params) {
   if (!HELPER_URL) return null;
   try {
