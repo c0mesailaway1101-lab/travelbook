@@ -530,6 +530,7 @@ function openTrip(id) {
       <header class="trip-head" id="trip-head"></header>
       <section class="flights" id="flights" aria-label="항공편"></section>
       <nav class="tabs" id="tabs"></nav>
+      <nav class="subtabs" id="subtabs"></nav>
       <div class="trip-main">
       <div class="panels">
         <section class="panel" data-panel="map">
@@ -704,26 +705,44 @@ function flightForm(f) {
   });
 }
 
+// 지도 탭 아래 하위 탭: 지도·관광지 / 숙소 / 맛집 / 메모
+const MAP_SUBS = ['map', 'stay', 'food', 'memo'];
+const tabGroup = (tab) => (MAP_SUBS.includes(tab) ? 'map' : tab);
 function renderTabs() {
   const t = trip();
   const c = placeCounts(t);
   const done = (k) => `${t[k].filter((x) => x.done).length}/${t[k].length}`;
   const tabs = [
-    ['map', '🗺', '지도 · 관광지', c.sight + c.note],
+    ['map', '🗺', '지도', t.places.length],
     ['plan', '🗓', '일정', t.itinerary.length],
     ['checklist', '✅', '체크리스트', done('checklist')],
     ['packing', '🧳', '짐', done('packing')],
+  ];
+  const subs = [
+    ['map', '📍', '지도 · 관광지', c.sight + c.note],
     ['stay', '🏨', '숙소', c.stay],
     ['food', '🍜', '맛집', c.food],
     ['memo', '📝', '메모', t.memos.length],
   ];
   $('#tabs').innerHTML = tabs.map(([k, ic, label, n]) =>
-    `<button class="tab ${ui.tab === k ? 'on' : ''}" data-action="tab" data-tab="${k}"><span>${ic}</span> ${label} <i>${n}</i></button>`).join('');
+    `<button class="tab" data-action="tab" data-tab="${k}" data-top="1"><span>${ic}</span> ${label} <i>${n}</i></button>`).join('');
+  $('#subtabs').innerHTML = subs.map(([k, ic, label, n]) =>
+    `<button class="subtab" data-action="tab" data-tab="${k}"><span>${ic}</span> ${label} <i>${n}</i></button>`).join('');
+  markTabs();
 }
-function showTab(tab) {
+function markTabs() {
+  const g = tabGroup(ui.tab);
+  $$('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === g));
+  $$('.subtab').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  $('#subtabs')?.classList.toggle('show', g === 'map');
+}
+function showTab(tab, fromTop) {
+  // 위쪽 '지도' 탭을 누르면 마지막에 보던 하위 탭(숙소·맛집·메모 등)으로
+  if (fromTop && tab === 'map' && MAP_SUBS.includes(ui.mapSub)) tab = ui.mapSub;
   ui.tab = tab;
+  if (MAP_SUBS.includes(tab)) ui.mapSub = tab;
   $$('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab));
-  $$('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  markTabs();
   if (tab === 'map') {
     ensureMap();
     setTimeout(() => map?.invalidateSize(), 0);
@@ -1633,7 +1652,7 @@ const actions = {
   'export-json': exportJSON,
   'import-json': () => $('#import-file').click(),
   'export-pdf': exportPDF,
-  'tab': (d) => showTab(d.tab),
+  'tab': (d) => showTab(d.tab, !!d.top),
   'add-flight': () => flightForm(),
   'edit-flight': (d) => flightForm(trip().flights.find((f) => f.id === d.id)),
   'add-place': (d) => placeForm({ kind: d.kind }),

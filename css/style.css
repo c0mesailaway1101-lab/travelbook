@@ -190,6 +190,19 @@ a { color: inherit; }
 .tab i { font-style: normal; font-size: 12px; color: var(--ink-3); margin-left: 2px; }
 .tab:hover { color: var(--ink); }
 .tab.on { color: var(--ink); border-bottom-color: var(--c); }
+.subtabs {
+  display: none; gap: 6px; padding: 8px clamp(16px, 3vw, 28px); background: var(--paper);
+  border-bottom: 1px solid var(--line); overflow-x: auto;
+}
+.subtabs.show { display: flex; }
+.subtab {
+  flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+  padding: 5px 13px; font: inherit; font-size: 14px; color: var(--ink-2); cursor: pointer; white-space: nowrap;
+}
+.subtab i { font-style: normal; font-size: 12px; color: var(--ink-3); margin-left: 2px; }
+.subtab:hover { color: var(--ink); border-color: var(--ink-3); }
+.subtab.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+.subtab.on i { color: rgba(255, 255, 255, .7); }
 
 .trip-main { flex: 1; min-height: 0; display: flex; }
 .panels { flex: 1; min-width: 0; min-height: 0; position: relative; }
