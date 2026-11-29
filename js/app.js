@@ -1753,11 +1753,24 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 // 다른 탭에서 데이터가 바뀌면 다시 불러오기
 window.addEventListener('storage', (e) => {
   if (e.key !== STORE_KEY) return;
+  // 이 창에서 아직 저장 안 된 메모장 글은 덮어쓰지 않도록 보관
+  const ta = $('#np-text');
+  const typing = ta && document.activeElement === ta;
+  const pending = ta && trip() && ta.value !== trip().notepad ? ta.value : null;
   db = load();
-  const keepTab = ui.tab;
+  if (ui.view === 'trip' && db.trips.some((t) => t.id === ui.tripId)) {
+    // 같은 여행이면 화면을 새로 만들지 않고 내용만 다시 그림 (지도·입력 유지)
+    const t = trip();
+    // 이 창에서 쓰는 중이면 그대로 두고(곧 이 창 내용이 저장됨), 아니면 다른 창 내용으로 맞춤
+    if (ta && pending == null && !typing && ta.value !== (t.notepad || '')) ta.value = t.notepad || '';
+    $('.trip')?.style.setProperty('--c', t.color);
+    renderTripHead();
+    renderFlights();
+    refreshAll();
+    return;
+  }
   ui.view = '';
   route();
-  if (ui.view === 'trip') showTab(keepTab);
 });
 route();
 
