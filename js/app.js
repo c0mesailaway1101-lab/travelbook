@@ -147,7 +147,11 @@ function normalizeTrip(t) {
   t.flights ||= [];
   t.places ||= [];
   t.memos ||= [];
-  if (typeof t.notepad !== 'string') t.notepad = '';
+  // 메모장 여러 개: [{id, title, text}] (예전 한 개짜리 t.notepad는 첫 메모장으로 옮김)
+  if (!Array.isArray(t.notepads) || !t.notepads.length) {
+    t.notepads = [{ id: uid(), title: '메모장', text: typeof t.notepad === 'string' ? t.notepad : '' }];
+  }
+  delete t.notepad;
   t.itinerary ||= [];
   for (const kind of Object.keys(LISTS)) {
     if (!Array.isArray(t[kind])) {
@@ -565,6 +569,7 @@ function openTrip(id) {
             <span class="np-status" id="np-status"></span>
             <button class="icon-btn" data-action="notepad-toggle" title="메모장 접기 (⌘/Ctrl + .)" aria-label="메모장 접기">⇥</button>
           </div>
+          <nav class="np-pages" id="np-pages"></nav>
           <textarea id="np-text" spellcheck="false" placeholder="생각나는 걸 바로 적어 두세요.&#10;자동으로 저장돼요.&#10;&#10;예) 렌터카 예약 확인, 환전 3만엔, 츄라우미 오전 입장…"></textarea>
         </div>
       </aside>
@@ -585,9 +590,96 @@ function notepadOpen() {
   try { const v = localStorage.getItem(NP_KEY); return v == null ? wide : v === '1'; } catch { return wide; }
 }
 let npTimer;
+// 지금 보고 있는 메모장 (창마다 따로 기억)
+const NP_CUR_KEY = (id) => 'travelbook.np.' + id;
+function curPad(t = trip()) {
+  if (!t) return null;
+  let id = ui.npCur?.[t.id];
+  if (id == null) { try { id = localStorage.getItem(NP_CUR_KEY(t.id)); } catch { /* ignore */ } }
+  return t.notepads.find((p) => p.id === id) || t.notepads[0];
+}
+function setCurPad(id) {
+  const t = trip();
+  (ui.npCur ||= {})[t.id] = id;
+  try { localStorage.setItem(NP_CUR_KEY(t.id), id); } catch { /* ignore */ }
+}
+function renderNpPages() {
+  const t = trip(), cur = curPad(t), el = $('#np-pages');
+  if (!el || !t) return;
+  el.innerHTML = t.notepads.map((p) => {
+    const on = p.id === cur.id;
+    return `<button class="np-page ${on ? 'on' : ''}" data-action="${on ? 'np-edit' : 'np-switch'}" data-id="${p.id}"
+      title="${on ? '이름 바꾸기 · 삭제' : '이 메모장 열기'}">${esc(p.title || '메모장')}${on ? ' <i>✎</i>' : ''}</button>`;
+  }).join('') + `<button class="np-page np-new" data-action="np-add" title="새 메모장" aria-label="새 메모장">＋</button>`;
+  el.querySelector('.np-page.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function switchPad(id, focus = true, flush = true) {
+  if (flush) flushNotepad();
+  setCurPad(id);
+  const ta = $('#np-text');
+  ta.value = curPad().text || '';
+  ta.scrollTop = 0;
+  $('#np-status').textContent = '';
+  renderNpPages();
+  if (focus) ta.focus();
+}
+function addPad() {
+  flushNotepad();
+  const t = trip();
+  openModal({
+    title: '새 메모장',
+    body: `<div class="grid">${fieldHTML(['title', '메모장 이름', 'text', { required: true, wide: true, placeholder: '예: 쇼핑 목록, 1일차 메모' }], `메모장 ${t.notepads.length + 1}`)}</div>`,
+    submitLabel: '만들기',
+    onSubmit: (fd) => {
+      const title = formToObj(fd).title;
+      if (!title) return false;
+      const p = { id: uid(), title, text: '' };
+      t.notepads.push(p);
+      t.updatedAt = Date.now();
+      save();
+      setTimeout(() => switchPad(p.id), 0);
+    },
+  });
+}
+function padForm(id) {
+  flushNotepad();
+  const t = trip();
+  const p = t.notepads.find((x) => x.id === id);
+  if (!p) return;
+  openModal({
+    title: '메모장 이름 바꾸기',
+    body: `<div class="grid">${fieldHTML(['title', '메모장 이름', 'text', { required: true, wide: true }], p.title)}</div>`,
+    footLeft: t.notepads.length > 1 ? `<button type="button" class="btn ghost danger" id="pad-del">메모장 삭제</button>` : '',
+    onOpen: (form) => {
+      $('#pad-del', form)?.addEventListener('click', () => {
+        if (p.text.trim() && !confirm(`'${p.title}' 메모장을 삭제할까요?\n적어 둔 내용도 함께 지워져요.`)) return;
+        const i = t.notepads.indexOf(p);
+        t.notepads.splice(i, 1);
+        t.updatedAt = Date.now();
+        save();
+        closeModal();
+        switchPad(t.notepads[Math.max(0, i - 1)].id, false, false); // 지운 메모장 글을 다른 메모장에 저장하지 않도록
+        toast(`'${p.title}' 메모장을 삭제했어요`, () => {
+          t.notepads.splice(i, 0, p);
+          save();
+          switchPad(p.id, false);
+        });
+      });
+    },
+    onSubmit: (fd) => {
+      const title = formToObj(fd).title;
+      if (!title) return false;
+      p.title = title;
+      t.updatedAt = Date.now();
+      save();
+      renderNpPages();
+    },
+  });
+}
 function setupNotepad() {
   const ta = $('#np-text');
-  ta.value = trip().notepad || '';
+  ta.value = curPad().text || '';
+  renderNpPages();
   ta.addEventListener('input', () => {
     $('#np-status').textContent = '입력 중…';
     clearTimeout(npTimer);
@@ -597,9 +689,9 @@ function setupNotepad() {
 }
 function flushNotepad() {
   clearTimeout(npTimer);
-  const ta = $('#np-text'), t = trip();
-  if (!ta || !t || t.notepad === ta.value) return;
-  t.notepad = ta.value;
+  const ta = $('#np-text'), t = trip(), p = curPad(t);
+  if (!ta || !p || p.text === ta.value) return;
+  p.text = ta.value;
   t.updatedAt = Date.now();
   save();
   const st = $('#np-status');
@@ -1564,7 +1656,8 @@ function printHTML(t) {
     ${sec('✅ 체크리스트', listHTML('checklist'))}
     ${sec('🧳 짐 리스트', listHTML('packing'))}
     ${sec('📝 메모', memoHTML)}
-    ${sec('📓 메모장', t.notepad?.trim() ? `<p class="p-memo">${esc(t.notepad.trim())}</p>` : '')}
+    ${t.notepads.filter((p) => p.text.trim()).map((p) =>
+      sec(`📓 ${esc(p.title || '메모장')}`, `<p class="p-memo">${esc(p.text.trim())}</p>`)).join('')}
     <footer class="p-foot">여행책 · ${fmtD(todayStr())} 출력</footer>`;
 }
 async function exportPDF() {
@@ -1693,6 +1786,9 @@ const actions = {
   'memo-edit': (d) => memoForm(trip().memos.find((x) => x.id === d.id)),
   'manage-cats': catForm,
   'notepad-toggle': () => toggleNotepad(),
+  'np-switch': (d) => switchPad(d.id),
+  'np-add': () => addPad(),
+  'np-edit': (d) => padForm(d.id),
   'it-add': (d) => addItin(d.date),
   'it-edit': (d) => itinForm(trip().itinerary.find((x) => x.id === d.id)),
   'it-del': (d) => {
@@ -1756,13 +1852,17 @@ window.addEventListener('storage', (e) => {
   // 이 창에서 아직 저장 안 된 메모장 글은 덮어쓰지 않도록 보관
   const ta = $('#np-text');
   const typing = ta && document.activeElement === ta;
-  const pending = ta && trip() && ta.value !== trip().notepad ? ta.value : null;
+  const padId = curPad()?.id;
+  const pending = ta && padId && ta.value !== curPad().text ? ta.value : null;
   db = load();
   if (ui.view === 'trip' && db.trips.some((t) => t.id === ui.tripId)) {
     // 같은 여행이면 화면을 새로 만들지 않고 내용만 다시 그림 (지도·입력 유지)
     const t = trip();
     // 이 창에서 쓰는 중이면 그대로 두고(곧 이 창 내용이 저장됨), 아니면 다른 창 내용으로 맞춤
-    if (ta && pending == null && !typing && ta.value !== (t.notepad || '')) ta.value = t.notepad || '';
+    const p = curPad(t);
+    if (ta && p.id !== padId) ta.value = p.text || ''; // 보던 메모장이 다른 창에서 삭제됨
+    else if (ta && pending == null && !typing && ta.value !== (p.text || '')) ta.value = p.text || '';
+    renderNpPages();
     $('.trip')?.style.setProperty('--c', t.color);
     renderTripHead();
     renderFlights();
